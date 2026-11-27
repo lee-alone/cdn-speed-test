@@ -51,6 +51,8 @@ type DownloadResult struct {
 	FileInfo     FileInfo      `json:"file_info"`
 	Success      bool          `json:"success"`
 	Error        error         `json:"error,omitempty"`
+	ErrorMessage string        `json:"error_message,omitempty"`
+	KeptExisting bool          `json:"kept_existing"`
 	Attempts     int           `json:"attempts"`
 	Duration     time.Duration `json:"duration"`
 	BytesWritten int64         `json:"bytes_written"`
@@ -69,9 +71,9 @@ type CacheInfo struct {
 // New creates a new enhanced downloader
 func New() *Downloader {
 	return &Downloader{
-		timeout:      30 * time.Second,
-		maxRetries:   3,
-		retryDelay:   2 * time.Second,
+		timeout:      15 * time.Second,
+		maxRetries:   2,
+		retryDelay:   1 * time.Second,
 		progressChan: make(chan ProgressInfo, 100),
 	}
 }
@@ -114,24 +116,28 @@ func (d *Downloader) Download(url, filePath string) error {
 	return result.Error
 }
 
-// DownloadWithProgress downloads a file with progress tracking
+// DownloadWithProgress downloads a file safely via a temporary file so existing files are preserved on failure
 func (d *Downloader) DownloadWithProgress(fileInfo FileInfo, outputPath string) *DownloadResult {
+	hadExisting := FileExists(outputPath)
 	result := &DownloadResult{
-		FileInfo: fileInfo,
-		Success:  false,
+		FileInfo:     fileInfo,
+		Success:      false,
+		KeptExisting: hadExisting,
 	}
 
 	startTime := time.Now()
-
-	// Determine cache path
-	var cachePath string
-	if d.cacheDir != "" {
-		cachePath = filepath.Join(d.cacheDir, fileInfo.Name)
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
+		result.Error = fmt.Errorf("failed to create output directory: %w", err)
+		result.ErrorMessage = result.Error.Error()
+		return result
 	}
+
+	tempPath := outputPath + ".tmp"
 
 	// Attempt download with retries
 	for attempt := 1; attempt <= d.maxRetries; attempt++ {
 		result.Attempts = attempt
+		_ = os.Remove(tempPath)
 
 		d.sendProgress(ProgressInfo{
 			FileName:  fileInfo.Name,
@@ -139,69 +145,58 @@ func (d *Downloader) DownloadWithProgress(fileInfo FileInfo, outputPath string) 
 			StartTime: startTime,
 		})
 
-		// Download to cache if cache directory is set, otherwise download directly to output path
-		downloadTarget := outputPath
-		if cachePath != "" {
-			downloadTarget = cachePath
-		}
-
-		err := d.downloadWithProgressTracking(fileInfo, downloadTarget)
+		err := d.downloadWithProgressTracking(fileInfo, tempPath)
 		if err == nil {
-			// Verify file integrity if checksum is provided
-			if fileInfo.Checksum != "" {
-				d.sendProgress(ProgressInfo{
-					FileName: fileInfo.Name,
-					Status:   "verifying",
-				})
-
-				if verified, verifyErr := d.verifyFileIntegrity(downloadTarget, fileInfo); verifyErr == nil && verified {
-					result.Verified = true
-				} else {
-					err = fmt.Errorf("file verification failed: %w", verifyErr)
-				}
-			}
-
-			if err == nil {
-				// If downloaded to cache, copy to output path (with overwrite)
-				if cachePath != "" && cachePath != outputPath {
-					if err := d.copyFile(cachePath, outputPath); err != nil {
-						result.Error = fmt.Errorf("failed to copy from cache to output: %w", err)
-						d.sendProgress(ProgressInfo{
-							FileName:  fileInfo.Name,
-							Status:    "failed",
-							Error:     result.Error,
-							StartTime: startTime,
-							EndTime:   time.Now(),
-						})
-						continue
-					}
-					// Clean up cache file after successful copy
-					if err := os.Remove(cachePath); err != nil {
-						fmt.Printf("Warning: failed to delete cache file %s: %v\n", cachePath, err)
-					}
-				}
-
-				result.Success = true
-				result.Duration = time.Since(startTime)
-
-				// Get file size
-				if stat, statErr := os.Stat(outputPath); statErr == nil {
-					result.BytesWritten = stat.Size()
-				}
-
-				d.sendProgress(ProgressInfo{
-					FileName:   fileInfo.Name,
-					Status:     "completed",
-					Percentage: 100,
-					StartTime:  startTime,
-					EndTime:    time.Now(),
-				})
-
-				return result
+			stat, statErr := os.Stat(tempPath)
+			if statErr != nil || stat.Size() == 0 {
+				err = fmt.Errorf("downloaded file is empty")
 			}
 		}
 
+		if err == nil && fileInfo.Checksum != "" {
+			d.sendProgress(ProgressInfo{
+				FileName: fileInfo.Name,
+				Status:   "verifying",
+			})
+
+			if verified, verifyErr := d.verifyFileIntegrity(tempPath, fileInfo); verifyErr == nil && verified {
+				result.Verified = true
+			} else {
+				err = fmt.Errorf("file verification failed: %w", verifyErr)
+			}
+		}
+
+		if err == nil {
+			if renameErr := replaceFileAtomically(tempPath, outputPath); renameErr != nil {
+				err = fmt.Errorf("failed to replace target file: %w", renameErr)
+			}
+		}
+
+		if err == nil {
+			result.Success = true
+			result.KeptExisting = false
+			result.Error = nil
+			result.ErrorMessage = ""
+			result.Duration = time.Since(startTime)
+
+			if stat, statErr := os.Stat(outputPath); statErr == nil {
+				result.BytesWritten = stat.Size()
+			}
+
+			d.sendProgress(ProgressInfo{
+				FileName:   fileInfo.Name,
+				Status:     "completed",
+				Percentage: 100,
+				StartTime:  startTime,
+				EndTime:    time.Now(),
+			})
+
+			return result
+		}
+
+		_ = os.Remove(tempPath)
 		result.Error = err
+		result.ErrorMessage = err.Error()
 
 		d.sendProgress(ProgressInfo{
 			FileName:  fileInfo.Name,
@@ -219,6 +214,34 @@ func (d *Downloader) DownloadWithProgress(fileInfo FileInfo, outputPath string) 
 
 	result.Duration = time.Since(startTime)
 	return result
+}
+
+func replaceFileAtomically(tempPath, outputPath string) error {
+	if err := os.Rename(tempPath, outputPath); err == nil {
+		return nil
+	}
+
+	// Fallback on Windows if target exists and Rename fails across states
+	backupPath := outputPath + ".bak"
+	_ = os.Remove(backupPath)
+	hadOld := FileExists(outputPath)
+	if hadOld {
+		if err := os.Rename(outputPath, backupPath); err != nil {
+			return err
+		}
+	}
+
+	if err := os.Rename(tempPath, outputPath); err != nil {
+		if hadOld {
+			_ = os.Rename(backupPath, outputPath)
+		}
+		return err
+	}
+
+	if hadOld {
+		_ = os.Remove(backupPath)
+	}
+	return nil
 }
 
 // downloadWithProgressTracking downloads a file with real-time progress tracking
@@ -410,26 +433,43 @@ func (d *Downloader) sendProgress(progress ProgressInfo) {
 
 // DownloadFiles downloads multiple files with progress tracking
 func (d *Downloader) DownloadFiles(files []FileInfo, outputDir string) error {
-	var results []*DownloadResult
-
-	for _, file := range files {
-		filePath := filepath.Join(outputDir, file.Name)
-		fmt.Printf("Downloading %s to %s...\n", file.Name, filePath)
-
-		result := d.DownloadWithProgress(file, filePath)
-		results = append(results, result)
-
-		if result.Success {
-			fmt.Printf("Downloaded %s successfully (attempts: %d, duration: %v, verified: %t)\n",
-				file.Name, result.Attempts, result.Duration, result.Verified)
-		} else {
-			fmt.Printf("Failed to download %s after %d attempts: %v\n",
-				file.Name, result.Attempts, result.Error)
-			return result.Error
+	results := d.DownloadFilesDetailed(files, outputDir)
+	for _, r := range results {
+		if !r.Success && r.Error != nil {
+			return r.Error
 		}
 	}
-
 	return nil
+}
+
+// DownloadFilesDetailed downloads all files concurrently and returns per-file results,
+// preserving any existing file when its download fails
+func (d *Downloader) DownloadFilesDetailed(files []FileInfo, outputDir string) []*DownloadResult {
+	results := make([]*DownloadResult, len(files))
+	var wg sync.WaitGroup
+
+	for idx, file := range files {
+		wg.Add(1)
+		go func(i int, f FileInfo) {
+			defer wg.Done()
+			filePath := filepath.Join(outputDir, f.Name)
+			fmt.Printf("Downloading %s to %s...\n", f.Name, filePath)
+
+			result := d.DownloadWithProgress(f, filePath)
+			results[i] = result
+
+			if result.Success {
+				fmt.Printf("Downloaded %s successfully (attempts: %d, duration: %v, bytes: %d)\n",
+					f.Name, result.Attempts, result.Duration, result.BytesWritten)
+			} else {
+				fmt.Printf("Failed to download %s after %d attempts (kept_existing=%t): %v\n",
+					f.Name, result.Attempts, result.KeptExisting, result.Error)
+			}
+		}(idx, file)
+	}
+
+	wg.Wait()
+	return results
 }
 
 // progressReader wraps an io.Reader to track progress

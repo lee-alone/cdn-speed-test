@@ -25,6 +25,21 @@ test:
   # File path for saving results
   file_path: ./
 
+  # Ping method: icmp (default) or tcp (optional upgrade)
+  ping_method: icmp
+
+  # Number of IPs to query in step 1 initial ping
+  initial_ping_count: 100
+
+  # Probes per IP during step 1 initial ping
+  initial_ping_probes: 3
+
+  # Number of fastest IPs to run long ping on in step 2
+  long_ping_candidates: 6
+
+  # Number of ping probes per candidate IP in step 2
+  long_ping_count: 20
+
 # Download settings
 download:
   # URLs for downloading data files

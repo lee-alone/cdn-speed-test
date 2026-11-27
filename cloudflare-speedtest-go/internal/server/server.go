@@ -9,6 +9,7 @@ import (
 	"cloudflare-speedtest/internal/tester"
 	"cloudflare-speedtest/internal/urlmanager"
 	"cloudflare-speedtest/internal/yamlconfig"
+	"context"
 	"embed"
 	"fmt"
 	"html/template"
@@ -27,6 +28,7 @@ type Server struct {
 	metrics       *metrics.Metrics
 	mu            sync.RWMutex
 	testing       bool
+	testCancel    context.CancelFunc
 	testMu        sync.RWMutex
 	downloader    *downloader.Downloader
 	urlManager    *urlmanager.URLManager
@@ -126,6 +128,7 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("GET /api/metrics/speed/samples", s.getSpeedSamples)
 	s.mux.HandleFunc("GET /api/errors/stats", s.getErrorStats)
 	s.mux.HandleFunc("POST /api/start", s.startTest)
+	s.mux.HandleFunc("POST /api/speedtest/download", s.startDownloadTest)
 	s.mux.HandleFunc("POST /api/stop", s.stopTest)
 	s.mux.HandleFunc("DELETE /api/results", s.clearResults)
 	s.mux.HandleFunc("POST /api/update", s.updateData)
@@ -137,7 +140,6 @@ func (s *Server) setupRoutes() {
 	// Static file routes for split frontend
 	s.mux.HandleFunc("GET /styles.css", s.staticFileHandler)
 	s.mux.HandleFunc("GET /api.js", s.staticFileHandler)
-	s.mux.HandleFunc("GET /chart.js", s.staticFileHandler)
 	s.mux.HandleFunc("GET /ui.js", s.staticFileHandler)
 	s.mux.HandleFunc("GET /app.js", s.staticFileHandler)
 }

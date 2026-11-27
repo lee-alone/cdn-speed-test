@@ -3,13 +3,10 @@ let isTesting = false;
 let results = [];
 let currentConfig = {};
 let showQualifiedOnly = false;
-let speedChart = null;
-let metricsInterval = null;
 let datacenters = [];
-let testStartTime = null;
 let testTimeoutId = null;
-let lastProgressUpdate = null;
-let finalResultsFetched = false;
+let pollTimerId = null;
+let selectedIPs = new Set();
 
 // Helpers
 function parseAndSortDatacenters(rawDatacenters) {
@@ -32,44 +29,103 @@ function parseAndSortDatacenters(rawDatacenters) {
     return parsed.sort((a, b) => a.code.localeCompare(b.code));
 }
 
-// Global Exports for HTML onclick
+function buildConfigFromUI() {
+    const urls = {};
+    document.querySelectorAll('[data-url-key]').forEach(input => {
+        const key = input.getAttribute('data-url-key');
+        const value = input.value.trim();
+        if (value) urls[key] = value;
+    });
+
+    const workers = parseInt(document.getElementById('concurrentWorkers').value, 10) || 10;
+
+    return {
+        test: {
+            expected_servers: parseInt(document.getElementById('expectedServers').value, 10) || 3,
+            use_tls: document.getElementById('useTLS').checked,
+            ip_type: document.getElementById('ipType').value || 'ipv4',
+            bandwidth: parseFloat(document.getElementById('bandwidth').value) || 100,
+            timeout: parseInt(document.getElementById('timeout').value, 10) || 5,
+            download_time: parseInt(document.getElementById('downloadTime').value, 10) || 10,
+            file_path: './',
+            datacenter_filter: document.getElementById('datacenterMode').value || 'all',
+            concurrent_workers: workers,
+            sample_interval: 1,
+            ping_method: document.getElementById('pingMethod').value || 'icmp',
+            initial_ping_count: parseInt(document.getElementById('initialPingCount').value, 10) || 100,
+            initial_ping_probes: parseInt(document.getElementById('initialPingProbes').value, 10) || 3,
+            long_ping_candidates: parseInt(document.getElementById('longPingCandidates').value, 10) || 6,
+            long_ping_count: parseInt(document.getElementById('longPingCount').value, 10) || 20
+        },
+        download: { urls },
+        ui: {
+            datacenter_filter: document.getElementById('datacenterMode').value || 'all',
+            result_format: 'table',
+            auto_refresh: true,
+            theme: 'light'
+        },
+        advanced: {
+            concurrent_workers: workers,
+            log_level: 'info',
+            enable_metrics: Boolean(currentConfig.advanced?.enable_metrics)
+        }
+    };
+}
+
+function updateDownloadButtonVisibility(pingCompleted) {
+    const btn = document.getElementById('downloadTestBtn');
+    if (!btn) return;
+    const hasEligible = results.some(r => r.Phase === 'ping_done' || r.Status === 'Ping完成' || r.Status === '已完成' || r.Status === '低速');
+    if (!isTesting && pingCompleted && hasEligible) {
+        btn.style.display = 'inline-block';
+    } else {
+        btn.style.display = 'none';
+    }
+}
+
+// Global Exports for HTML onclick / events
+window.copyIPAddress = async function (event, ip, boxEl) {
+    event.preventDefault();
+    try {
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(ip);
+        } else {
+            const textarea = document.createElement('textarea');
+            textarea.value = ip;
+            textarea.style.position = 'fixed';
+            textarea.style.opacity = '0';
+            document.body.appendChild(textarea);
+            textarea.select();
+            document.execCommand('copy');
+            document.body.removeChild(textarea);
+        }
+        const card = boxEl ? boxEl.closest('.ip-card') : null;
+        if (card) {
+            card.classList.add('card-copied');
+            setTimeout(() => card.classList.remove('card-copied'), 800);
+        }
+        UI.showToast(`已复制 IP: ${ip}`);
+    } catch (err) {
+        UI.showAlert('复制失败: ' + err.message);
+    }
+};
+
+window.onIPSelectionChange = function (checkbox) {
+    const ip = checkbox.value;
+    if (checkbox.checked) {
+        selectedIPs.add(ip);
+    } else {
+        selectedIPs.delete(ip);
+    }
+};
+
 window.startTestWithAutoSave = async function () {
     if (isTesting) return;
     UI.setButtonDisabled('startBtn', true);
 
     try {
-        const urls = {};
-        document.querySelectorAll('[data-url-key]').forEach(input => {
-            const key = input.getAttribute('data-url-key'), value = input.value.trim();
-            if (value) urls[key] = value;
-        });
-
         const selectedDatacenters = Array.from(document.querySelectorAll('input[name="datacenter"]:checked')).map(cb => cb.value);
-
-        const config = {
-            test: {
-                expected_servers: parseInt(document.getElementById('expectedServers').value) || 3,
-                use_tls: document.getElementById('useTLS').checked,
-                ip_type: document.getElementById('ipType').value || 'ipv4',
-                bandwidth: parseFloat(document.getElementById('bandwidth').value) || 100,
-                timeout: parseInt(document.getElementById('timeout').value) || 5,
-                download_time: parseInt(document.getElementById('downloadTime').value) || 10,
-                file_path: './',
-                datacenter_filter: document.getElementById('datacenterMode').value || 'all',
-                concurrent_workers: parseInt(document.getElementById('concurrentWorkers').value) || 10,
-                sample_interval: 1
-            },
-            download: { urls },
-            ui: {
-                datacenter_filter: document.getElementById('datacenterMode').value || 'all',
-                result_format: 'table', auto_refresh: true, theme: 'light'
-            },
-            advanced: {
-                concurrent_workers: parseInt(document.getElementById('concurrentWorkers').value) || 10,
-                log_level: 'info',
-                enable_metrics: document.getElementById('enableMetrics').checked
-            }
-        };
+        const config = buildConfigFromUI();
 
         const validateResult = await API.validateConfig(config);
         if (!validateResult.valid) throw new Error(validateResult.error || '配置验证失败');
@@ -77,111 +133,183 @@ window.startTestWithAutoSave = async function () {
         await API.updateConfig(config);
         await API.updateDatacenterFilter(config.ui.datacenter_filter, selectedDatacenters);
         await API.saveConfig();
+        currentConfig = config;
 
-        startTest();
+        await startPingTest();
     } catch (error) {
         console.error('Error:', error);
-        UI.showAlert('配置保存失败: ' + error.message);
+        UI.showAlert('配置保存或启动失败: ' + error.message);
         UI.setButtonDisabled('startBtn', false);
     }
 };
 
-async function startTest() {
+async function startPingTest() {
     if (isTesting) return;
-    isTesting = true;
-    testStartTime = Date.now();
-    lastProgressUpdate = Date.now();
-    UI.setButtonDisabled('startBtn', true);
-    UI.setButtonDisabled('stopBtn', false);
-    UI.updateElementText('testStatus', '测试中...');
-
-    testTimeoutId = setTimeout(() => {
-        if (isTesting) {
-            UI.showAlert('测试超时，自动停止。请检查网络连接或配置。');
-            stopTest();
-        }
-    }, 30 * 60 * 1000);
-
-    if (document.getElementById('enableMetrics').checked) {
-        UI.updateElementDisplay('speedChartContainer', 'block');
-        UI.updateElementDisplay('metricsContainer', 'block');
-        speedChart = createSpeedChart('speedChart');
-        startMetricsPolling();
-    }
+    selectedIPs.clear();
+    results = [];
+    UI.renderResults('resultsContainer', []);
+    resetStats();
+    beginTestingUI('正在准备 Ping 优选...');
 
     try {
         await API.startTest();
-        pollResults();
-        pollStats();
+        schedulePolling();
     } catch (error) {
         console.error('Error:', error);
-        UI.showAlert('启动测试失败: ' + error.message);
-        stopTestUI();
+        UI.showAlert('启动 Ping 优选失败: ' + error.message);
+        endTestingUI('启动失败', false);
     }
+}
+
+window.startDownloadTest = async function () {
+    if (isTesting) return;
+
+    const eligibleIPs = results
+        .filter(r => r.Phase === 'ping_done' || r.Status === 'Ping完成' || r.Status === '已完成' || r.Status === '低速')
+        .map(r => r.IP);
+
+    const targetIPs = selectedIPs.size > 0
+        ? eligibleIPs.filter(ip => selectedIPs.has(ip))
+        : eligibleIPs;
+
+    if (targetIPs.length === 0) {
+        UI.showAlert('请至少勾选一个筛选出的 IP 进行下载测试');
+        return;
+    }
+
+    beginTestingUI(`准备对 ${targetIPs.length} 个 IP 进行串行下载测速...`);
+
+    try {
+        await API.startDownloadTest(targetIPs);
+        schedulePolling();
+    } catch (error) {
+        console.error('Error:', error);
+        UI.showAlert('启动下载测速失败: ' + error.message);
+        endTestingUI('下载测速启动失败', true);
+    }
+};
+
+function beginTestingUI(statusText) {
+    isTesting = true;
+    UI.setButtonDisabled('startBtn', true);
+    UI.setButtonDisabled('stopBtn', false);
+    updateDownloadButtonVisibility(false);
+    UI.updateElementText('testStatus', statusText);
+
+    if (testTimeoutId) clearTimeout(testTimeoutId);
+    testTimeoutId = setTimeout(() => {
+        if (isTesting) {
+            UI.showAlert('测试超时，自动停止。请检查网络连接或配置。');
+            window.stopTest();
+        }
+    }, 30 * 60 * 1000);
+}
+
+function endTestingUI(statusText, pingCompleted) {
+    isTesting = false;
+    if (testTimeoutId) { clearTimeout(testTimeoutId); testTimeoutId = null; }
+    if (pollTimerId) { clearTimeout(pollTimerId); pollTimerId = null; }
+
+    UI.setButtonDisabled('startBtn', false);
+    UI.setButtonDisabled('stopBtn', true);
+    if (statusText) UI.updateElementText('testStatus', statusText);
+    updateDownloadButtonVisibility(pingCompleted);
 }
 
 window.stopTest = async function () {
     try {
         await API.stopTest();
-        stopTestUI();
+        const status = await API.getStatus().catch(() => ({}));
+        await fetchAndRenderResults();
+        endTestingUI(status.phase_message || '已停止', Boolean(status.ping_completed));
     } catch (error) {
         console.error('Error:', error);
     }
 };
 
-function stopTestUI() {
-    isTesting = false; testStartTime = null; lastProgressUpdate = null; finalResultsFetched = false;
-    if (testTimeoutId) { clearTimeout(testTimeoutId); testTimeoutId = null; }
-    UI.setButtonDisabled('startBtn', false);
-    UI.setButtonDisabled('stopBtn', true);
-    UI.updateElementText('testStatus', '已停止');
-    if (metricsInterval) { clearInterval(metricsInterval); metricsInterval = null; }
-}
-
 window.clearResults = async function () {
     try {
         await API.clearResults();
         results = [];
+        selectedIPs.clear();
         UI.renderResults('resultsContainer', results);
         resetStats();
-        if (speedChart) { speedChart.data = []; speedChart.draw(); }
+        updateDownloadButtonVisibility(false);
+        UI.updateElementText('testStatus', '就绪');
     } catch (error) { console.error('Error:', error); }
 };
 
 function resetStats() {
     UI.updateElementText('progress', '0/0');
-    UI.updateElementText('currentSpeed', '- Mbps');
+    UI.updateElementText('bestLatency', '- ms');
     UI.updateElementText('avgSpeed', '- Mbps');
     UI.updateElementText('peakSpeed', '- Mbps');
 }
 
 window.updateData = async function () {
-    try {
-        const statusData = await API.getStatus();
-        const hasAllFiles = statusData.missing_files && statusData.missing_files.length === 0;
+    UI.setButtonDisabled('updateBtn', true);
+    UI.updateElementText('updateBtn', '更新中...');
 
-        if (hasAllFiles) {
-            if (!UI.confirm('本地已存在数据文件，是否要覆盖更新？\n\n点击"确定"将下载最新数据并覆盖原文件。')) return;
+    try {
+        const data = await API.updateData();
+        const updated = data.updated || [];
+        const failed = data.failed || [];
+
+        await checkStatus();
+        if (updated.includes('colo.txt')) {
+            await loadDatacenters();
         }
 
-        UI.setButtonDisabled('updateBtn', true);
-        UI.updateElementText('updateBtn', '更新中...');
-
-        const data = await API.updateData(hasAllFiles);
-        if (data.files > 0) UI.showAlert('数据更新已开始，请稍候...');
-        else UI.showAlert('所有数据文件已是最新');
-
-        setTimeout(checkStatus, 2000);
+        if (failed.length === 0) {
+            UI.showToast(`数据更新成功 (${updated.length} 个文件)`);
+            UI.showAlert(`${data.message}\n\n已更新文件:\n- ${updated.join('\n- ')}`);
+        } else {
+            const failedLines = failed.map(f => {
+                const keepHint = f.kept_existing ? '已保留原文件' : '本地无原文件';
+                return `- ${f.name} (${keepHint}): ${f.error || '下载失败'}`;
+            });
+            let msg = `${data.message}\n\n失败详情:\n${failedLines.join('\n')}`;
+            if (updated.length > 0) {
+                msg += `\n\n已成功更新:\n- ${updated.join('\n- ')}`;
+            }
+            UI.showAlert(msg);
+        }
     } catch (error) {
-        UI.showAlert('更新失败: ' + error.message);
+        UI.showAlert('更新失败（已保留原有文件）: ' + error.message);
     } finally {
         UI.setButtonDisabled('updateBtn', false);
         UI.updateElementText('updateBtn', '更新数据');
     }
 };
 
-window.showExportOptions = () => UI.updateElementDisplay('exportModal', 'block');
-window.hideExportOptions = () => UI.updateElementDisplay('exportModal', 'none');
+window.showExportOptions = () => {
+    UI.updateElementDisplay('exportModal', 'grid');
+    document.getElementById('exportFormat').focus();
+};
+window.hideExportOptions = () => {
+    UI.updateElementDisplay('exportModal', 'none');
+    document.getElementById('exportBtn').focus();
+};
+
+const exportModal = document.getElementById('exportModal');
+exportModal.addEventListener('click', event => {
+    if (event.target === exportModal) window.hideExportOptions();
+});
+document.addEventListener('keydown', event => {
+    if (exportModal.style.display === 'none') return;
+    if (event.key === 'Escape') window.hideExportOptions();
+    if (event.key !== 'Tab') return;
+    const controls = exportModal.querySelectorAll('button, input, select');
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+    }
+});
 
 window.exportResults = async function () {
     const format = document.getElementById('exportFormat').value;
@@ -222,95 +350,124 @@ window.updateSelectedCount = () => {
 window.toggleAdvancedConfig = () => {
     const container = document.getElementById('advancedConfig');
     const button = document.getElementById('toggleAdvanced');
-    if (container.style.display === 'none') {
-        container.style.display = 'block'; button.textContent = '隐藏高级配置 ▲';
-    } else {
-        container.style.display = 'none'; button.textContent = '显示高级配置 ▼';
-    }
+    const expanded = container.style.display === 'none';
+    container.style.display = expanded ? 'block' : 'none';
+    button.textContent = expanded ? '收起设置 ⌃' : '更多设置 ⌄';
+    button.setAttribute('aria-expanded', String(expanded));
 };
 
 window.refreshResults = () => {
-    const sort = document.getElementById('resultSort').value;
-    const order = document.getElementById('resultOrder').value;
-    if (showQualifiedOnly) loadQualifiedResults();
-    else loadSortedResults(sort, order);
+    fetchAndRenderResults();
 };
 
 window.toggleQualifiedOnly = () => {
     showQualifiedOnly = !showQualifiedOnly;
     const button = document.getElementById('qualifiedToggle');
-    if (showQualifiedOnly) {
-        button.textContent = '显示全部'; button.style.background = '#667eea'; button.style.color = 'white';
-        loadQualifiedResults();
-    } else {
-        button.textContent = '仅显示合格'; button.style.background = '#e2e8f0'; button.style.color = '#333';
-        window.refreshResults();
-    }
+    button.textContent = showQualifiedOnly ? '显示全部' : '仅显示优选节点';
+    button.classList.toggle('is-active', showQualifiedOnly);
+    button.setAttribute('aria-pressed', String(showQualifiedOnly));
+    fetchAndRenderResults();
 };
 
-async function loadSortedResults(sort, order) {
+async function fetchAndRenderResults() {
     try {
-        const data = await API.getSortedResults(sort, order);
-        results = data.results || [];
-        UI.renderResults('resultsContainer', results);
-    } catch (error) { console.error(error); }
+        const sort = document.getElementById('resultSort').value;
+        const order = document.getElementById('resultOrder').value;
+        if (showQualifiedOnly) {
+            const data = await API.getQualifiedResults();
+            results = data.results || [];
+        } else {
+            const data = await API.getSortedResults(sort, order);
+            results = data.results || [];
+        }
+        syncDefaultSelectedIPs(results);
+        UI.renderResults('resultsContainer', results, selectedIPs);
+        updateSummaryCards();
+    } catch (error) {
+        console.error('Fetch results error:', error);
+    }
 }
 
-async function loadQualifiedResults() {
-    try {
-        const data = await API.getQualifiedResults();
-        results = data.results || [];
-        UI.renderResults('resultsContainer', results);
-    } catch (error) { console.error(error); }
+function syncDefaultSelectedIPs(list) {
+    if (selectedIPs.size > 0) return;
+    list.forEach(r => {
+        if (r.Rank > 0 && (r.Phase === 'ping_done' || r.Status === 'Ping完成')) {
+            selectedIPs.add(r.IP);
+        }
+    });
 }
 
-function startMetricsPolling() {
-    if (metricsInterval) return;
-    metricsInterval = setInterval(async () => {
-        const smoothedData = await API.getSmoothedSpeed();
-        if (smoothedData) {
-            UI.updateElementText('smoothedSpeed', smoothedData.smoothed_speed.toFixed(2) + ' Mbps');
-            if (speedChart && smoothedData.smoothed_speed > 0) speedChart.addPoint(smoothedData.smoothed_speed, new Date());
-        }
-        const samplesData = await API.getSampleCount();
-        if (samplesData) UI.updateElementText('sampleCount', samplesData.count);
-        updatePerformanceStats();
-    }, 2000);
+function updateSummaryCards() {
+    const latencies = results
+        .filter(r => r.AvgLatencyMs > 0)
+        .map(r => r.AvgLatencyMs);
+    if (latencies.length > 0) {
+        UI.updateElementText('bestLatency', Math.min(...latencies).toFixed(2) + ' ms');
+    } else {
+        UI.updateElementText('bestLatency', '- ms');
+    }
+
+    const speeds = results
+        .filter(r => r.Speed && r.Speed !== '-' && r.Speed !== 'timeout')
+        .map(r => parseFloat(r.Speed))
+        .filter(v => !Number.isNaN(v));
+    if (speeds.length > 0) {
+        const avg = speeds.reduce((a, b) => a + b, 0) / speeds.length;
+        UI.updateElementText('avgSpeed', avg.toFixed(2) + ' Mbps');
+    } else {
+        UI.updateElementText('avgSpeed', '- Mbps');
+    }
+
+    const peaks = results.map(r => r.PeakSpeed || 0).filter(v => v > 0);
+    if (peaks.length > 0) {
+        UI.updateElementText('peakSpeed', Math.max(...peaks).toFixed(2) + ' Mbps');
+    }
 }
 
-async function updatePerformanceStats() {
+function schedulePolling() {
+    if (pollTimerId) clearTimeout(pollTimerId);
+    pollTimerId = setTimeout(pollProgress, 600);
+}
+
+async function pollProgress() {
     try {
-        const stats = await API.getStats();
-        const progressText = document.getElementById('progress').textContent;
-        const qualifiedCount = parseInt(progressText.split('/')[0]) || 0;
+        const [status, stats] = await Promise.all([API.getStatus(), API.getStats()]);
+        await fetchAndRenderResults();
 
-        const errorData = await API.getErrorStats();
-        let totalErrors = 0;
-        if (errorData) {
-            const stats = errorData.error_stats || {};
-            totalErrors = (stats.network?.total_count || 0) + (stats.timeout?.total_count || 0);
+        if (status.phase_total > 0) {
+            UI.updateElementText('progress', `${status.phase_current}/${status.phase_total}`);
+        } else if (stats.Total > 0) {
+            UI.updateElementText('progress', `${stats.Completed}/${stats.Total}`);
         }
 
-        UI.updateElementText('testsSuccessful', qualifiedCount);
-        UI.updateElementText('testsFailed', totalErrors);
-        UI.updateElementText('testsTotal', stats.Total || 0);
-
-        const metrics = await API.getPerformanceMetrics();
-        if (metrics) {
-            UI.updateElementText('avgLatency', metrics.average_latency ? metrics.average_latency.toFixed(2) + ' ms' : '- ms');
-            UI.updateElementText('minLatency', metrics.min_latency && metrics.min_latency < 999999 ? metrics.min_latency.toFixed(2) + ' ms' : '- ms');
-            UI.updateElementText('maxLatency', metrics.max_latency ? metrics.max_latency.toFixed(2) + ' ms' : '- ms');
-            UI.updateElementText('peakSpeed', metrics.peak_speed ? metrics.peak_speed.toFixed(2) + ' Mbps' : '- Mbps');
-            UI.updateElementText('dataTransfer', (metrics.total_data_transfer / 1024 / 1024).toFixed(2) + ' MB');
+        if (status.phase_message) {
+            UI.updateElementText('testStatus', status.phase_message);
+        } else if (stats.CurrentIP) {
+            UI.updateElementText('testStatus', `测试中: ${stats.CurrentIP}`);
         }
-    } catch (error) { console.error(error); }
+
+        if (status.testing) {
+            schedulePolling();
+        } else {
+            endTestingUI(status.phase_message || '已完成', Boolean(status.ping_completed));
+        }
+    } catch (error) {
+        console.error('Polling error:', error);
+        if (isTesting) {
+            pollTimerId = setTimeout(pollProgress, 1500);
+        }
+    }
 }
 
 async function checkStatus() {
     try {
         const status = await API.getStatus();
         UI.renderFileStatus('filesStatusContainer', status);
-    } catch (error) { console.error(error); }
+        return status;
+    } catch (error) {
+        console.error(error);
+        return null;
+    }
 }
 
 async function loadDatacenters() {
@@ -330,76 +487,43 @@ async function loadDatacenters() {
     } catch (error) { console.error(error); }
 }
 
-async function pollResults() {
-    try {
-        const data = await API.getResults();
-        results = data;
-        UI.renderResults('resultsContainer', results);
-        updateStats();
-        if (isTesting) setTimeout(pollResults, 1000);
-        else if (!finalResultsFetched) {
-            finalResultsFetched = true;
-            setTimeout(async () => {
-                const final = await API.getResults();
-                UI.renderResults('resultsContainer', final);
-                updateStats();
-            }, 500);
-        }
-    } catch (error) { if (isTesting) setTimeout(pollResults, 2000); }
-}
-
-async function pollStats() {
-    if (!isTesting) return;
-    try {
-        const stats = await API.getStats();
-        const expectedServers = currentConfig.test?.expected_servers || 3;
-        if (stats.Total > 0) {
-            UI.updateElementText('progress', `${stats.Qualified}/${expectedServers}`);
-            if (stats.Qualified > 0) lastProgressUpdate = Date.now();
-            else if (lastProgressUpdate && (Date.now() - lastProgressUpdate) > 5 * 60 * 1000) {
-                UI.updateElementText('testStatus', '测试可能已停滞，请考虑重新开始');
-            }
-        }
-        if (stats.Qualified >= expectedServers && stats.Total > 0) {
-            UI.updateElementText('testStatus', '已完成'); stopTestUI();
-        } else if (stats.CurrentIP) {
-            UI.updateElementText('testStatus', `测试中: ${stats.CurrentIP}`);
-        }
-        if (isTesting) setTimeout(pollStats, 500);
-    } catch (error) { if (isTesting) setTimeout(pollStats, 1000); }
-}
-
-function updateStats() {
-    const expectedServers = currentConfig.test?.expected_servers || 3;
-    const completed = results.filter(r => r.Status === '已完成').length;
-    UI.updateElementText('progress', `${completed}/${expectedServers}`);
-    const speeds = results.filter(r => r.Status === '已完成' && r.Speed !== '-').map(r => parseFloat(r.Speed));
-    if (speeds.length > 0) {
-        UI.updateElementText('avgSpeed', (speeds.reduce((a, b) => a + b, 0) / speeds.length).toFixed(2) + ' Mbps');
-        UI.updateElementText('currentSpeed', speeds[speeds.length - 1].toFixed(2) + ' Mbps');
-    }
-}
-
 // Initial Load
 window.addEventListener('load', async () => {
     try {
         currentConfig = await API.getConfig();
-        document.getElementById('expectedServers').value = currentConfig.test?.expected_servers || 3;
-        document.getElementById('useTLS').checked = currentConfig.test?.use_tls || false;
-        document.getElementById('ipType').value = currentConfig.test?.ip_type || 'ipv4';
-        document.getElementById('bandwidth').value = currentConfig.test?.bandwidth || 100;
-        document.getElementById('timeout').value = currentConfig.test?.timeout || 5;
-        document.getElementById('downloadTime').value = currentConfig.test?.download_time || 10;
-        document.getElementById('concurrentWorkers').value = currentConfig.advanced?.concurrent_workers || 10;
-        document.getElementById('enableMetrics').checked = currentConfig.advanced?.enable_metrics || false;
+        const t = currentConfig.test || {};
+
+        document.getElementById('pingMethod').value = t.ping_method || 'icmp';
+        document.getElementById('ipType').value = t.ip_type || 'ipv4';
+        document.getElementById('initialPingCount').value = t.initial_ping_count || 100;
+        document.getElementById('concurrentWorkers').value = t.concurrent_workers || currentConfig.advanced?.concurrent_workers || 10;
+        document.getElementById('longPingCandidates').value = t.long_ping_candidates || 6;
+        document.getElementById('longPingCount').value = t.long_ping_count || 20;
+        document.getElementById('initialPingProbes').value = t.initial_ping_probes || 3;
+        document.getElementById('expectedServers').value = t.expected_servers || 3;
+        document.getElementById('useTLS').checked = Boolean(t.use_tls);
+        document.getElementById('bandwidth').value = t.bandwidth || 100;
+        document.getElementById('timeout').value = t.timeout || 5;
+        document.getElementById('downloadTime').value = t.download_time || 10;
         document.getElementById('datacenterMode').value = currentConfig.ui?.datacenter_filter || 'all';
 
         UI.renderURLs('urlsContainer', currentConfig.download?.urls || {});
         await loadDatacenters();
-        UI.renderResults('resultsContainer', []);
-        checkStatus();
+        await fetchAndRenderResults();
 
-        // Setup event listeners for sorting elements after they are confirmed to exist
+        const status = await checkStatus();
+        if (status) {
+            if (status.phase_message) {
+                UI.updateElementText('testStatus', status.phase_message);
+            }
+            if (status.testing) {
+                beginTestingUI(status.phase_message || '测试进行中...');
+                schedulePolling();
+            } else {
+                updateDownloadButtonVisibility(Boolean(status.ping_completed));
+            }
+        }
+
         document.getElementById('datacenterMode').addEventListener('change', window.toggleDatacenterSelection);
         document.getElementById('toggleAdvanced').addEventListener('click', window.toggleAdvancedConfig);
         document.getElementById('resultSort').addEventListener('change', window.refreshResults);

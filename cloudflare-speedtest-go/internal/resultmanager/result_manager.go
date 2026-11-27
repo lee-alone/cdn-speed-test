@@ -17,9 +17,10 @@ import (
 type ResultManager struct {
 	results    []*models.SpeedTestResult
 	mu         sync.RWMutex
-	maxResults int               // Maximum number of results to keep in memory
-	ipSet      map[string]bool   // Track unique IPs to prevent duplicates
-	stats      *models.TestStats // Real-time statistics
+	maxResults int             // Maximum number of results to keep in memory
+	ipIndex    map[string]int  // Map IP -> index in results slice
+	ipSet      map[string]bool // Track unique IPs to prevent duplicates
+	stats      *models.TestStats
 	statsMu    sync.RWMutex
 }
 
@@ -37,13 +38,10 @@ func New(maxResults int) *ResultManager {
 	return &ResultManager{
 		results:    make([]*models.SpeedTestResult, 0),
 		maxResults: maxResults,
+		ipIndex:    make(map[string]int),
 		ipSet:      make(map[string]bool),
 		stats: &models.TestStats{
-			Total:        0,
-			Completed:    0,
-			Qualified:    0,
-			CurrentIP:    "",
-			CurrentSpeed: "",
+			Phase: "idle",
 		},
 	}
 }
@@ -57,28 +55,22 @@ func (rm *ResultManager) AddResult(result *models.SpeedTestResult) error {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 
-	// Check for duplicate IP
 	if rm.ipSet[result.IP] {
 		return fmt.Errorf("duplicate IP: %s already exists", result.IP)
 	}
 
-	// Add result
-	rm.results = append(rm.results, result)
-	rm.ipSet[result.IP] = true
-
-	// Update statistics
-	rm.updateStats(result)
-
-	// Manage memory by removing oldest results if limit exceeded
-	if len(rm.results) > rm.maxResults {
-		rm.removeOldestResult()
-	}
-
+	rm.appendResultLocked(result)
+	rm.recomputeStatsLocked()
 	return nil
 }
 
-// AddResultAllowDuplicate adds a result without duplicate checking (for updates)
+// AddResultAllowDuplicate adds or updates a result by IP (kept for backward compatibility)
 func (rm *ResultManager) AddResultAllowDuplicate(result *models.SpeedTestResult) {
+	rm.UpsertResult(result)
+}
+
+// UpsertResult inserts a new IP result or updates an existing IP entry in-place
+func (rm *ResultManager) UpsertResult(result *models.SpeedTestResult) {
 	if result == nil {
 		return
 	}
@@ -86,14 +78,35 @@ func (rm *ResultManager) AddResultAllowDuplicate(result *models.SpeedTestResult)
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 
-	rm.results = append(rm.results, result)
-	rm.ipSet[result.IP] = true
-	rm.updateStats(result)
-
-	// Manage memory
-	if len(rm.results) > rm.maxResults {
-		rm.removeOldestResult()
+	if idx, exists := rm.ipIndex[result.IP]; exists && idx >= 0 && idx < len(rm.results) {
+		rm.results[idx] = result
+	} else {
+		rm.appendResultLocked(result)
 	}
+
+	rm.recomputeStatsLocked()
+}
+
+func (rm *ResultManager) appendResultLocked(result *models.SpeedTestResult) {
+	rm.results = append(rm.results, result)
+	rm.ipIndex[result.IP] = len(rm.results) - 1
+	rm.ipSet[result.IP] = true
+
+	if len(rm.results) > rm.maxResults {
+		rm.removeOldestResultLocked()
+	}
+}
+
+// GetResultByIP returns the result for a given IP if it exists
+func (rm *ResultManager) GetResultByIP(ip string) (*models.SpeedTestResult, bool) {
+	rm.mu.RLock()
+	defer rm.mu.RUnlock()
+
+	if idx, exists := rm.ipIndex[ip]; exists && idx >= 0 && idx < len(rm.results) {
+		copyRes := *rm.results[idx]
+		return &copyRes, true
+	}
+	return nil, false
 }
 
 // GetResults returns a copy of all results
@@ -110,49 +123,150 @@ func (rm *ResultManager) GetResults() []*models.SpeedTestResult {
 func (rm *ResultManager) GetSortedResults(sortBy string, ascending bool) []*models.SpeedTestResult {
 	results := rm.GetResults()
 
-	sort.Slice(results, func(i, j int) bool {
-		var less bool
-		switch sortBy {
-		case "speed":
-			speedI, _ := strconv.ParseFloat(results[i].Speed, 64)
-			speedJ, _ := strconv.ParseFloat(results[j].Speed, 64)
-			less = speedI < speedJ
-		case "latency":
-			latencyI, _ := strconv.ParseFloat(results[i].Latency, 64)
-			latencyJ, _ := strconv.ParseFloat(results[j].Latency, 64)
-			less = latencyI < latencyJ
-		case "datacenter":
-			less = results[i].DataCenter < results[j].DataCenter
-		case "ip":
-			less = results[i].IP < results[j].IP
-		default: // Default sort by speed
-			speedI, _ := strconv.ParseFloat(results[i].Speed, 64)
-			speedJ, _ := strconv.ParseFloat(results[j].Speed, 64)
-			less = speedI < speedJ
-		}
+	sort.SliceStable(results, func(i, j int) bool {
+		a, b := results[i], results[j]
 
-		if ascending {
-			return less
+		switch sortBy {
+		case "stability", "score":
+			return compareStability(a, b, ascending)
+		case "latency":
+			latA, okA := parseLatency(a)
+			latB, okB := parseLatency(b)
+			if okA != okB {
+				return okA
+			}
+			if ascending {
+				return latA < latB
+			}
+			return latA > latB
+		case "loss":
+			if ascending {
+				return a.LossRate < b.LossRate
+			}
+			return a.LossRate > b.LossRate
+		case "jitter":
+			if ascending {
+				return a.JitterMs < b.JitterMs
+			}
+			return a.JitterMs > b.JitterMs
+		case "datacenter":
+			if ascending {
+				return a.DataCenter < b.DataCenter
+			}
+			return a.DataCenter > b.DataCenter
+		case "ip":
+			if ascending {
+				return a.IP < b.IP
+			}
+			return a.IP > b.IP
+		case "speed":
+			speedA, okA := parseSpeed(a.Speed)
+			speedB, okB := parseSpeed(b.Speed)
+			if okA != okB {
+				return okA
+			}
+			if ascending {
+				return speedA < speedB
+			}
+			return speedA > speedB
+		default:
+			return compareStability(a, b, ascending)
 		}
-		return !less
 	})
 
 	return results
 }
 
-// GetQualifiedResults returns only completed/qualified results
+func compareStability(a, b *models.SpeedTestResult, ascending bool) bool {
+	// Always put ranked / long-ping-completed IPs ahead of unranked ones
+	aRanked := a.Rank > 0
+	bRanked := b.Rank > 0
+	if aRanked != bRanked {
+		return aRanked
+	}
+	if aRanked && bRanked && a.Rank != b.Rank {
+		if ascending {
+			return a.Rank > b.Rank
+		}
+		return a.Rank < b.Rank
+	}
+
+	aReachable := a.PingSuccess > 0
+	bReachable := b.PingSuccess > 0
+	if aReachable != bReachable {
+		return aReachable
+	}
+
+	if ascending {
+		return a.StabilityScore > b.StabilityScore
+	}
+	return a.StabilityScore < b.StabilityScore
+}
+
+func parseLatency(r *models.SpeedTestResult) (float64, bool) {
+	if r.AvgLatencyMs > 0 {
+		return r.AvgLatencyMs, true
+	}
+	v, err := strconv.ParseFloat(r.Latency, 64)
+	if err != nil || v <= 0 {
+		return 999999, false
+	}
+	return v, true
+}
+
+func parseSpeed(s string) (float64, bool) {
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+// GetQualifiedResults returns results that passed ping selection or download speed test
 func (rm *ResultManager) GetQualifiedResults() []*models.SpeedTestResult {
 	rm.mu.RLock()
 	defer rm.mu.RUnlock()
 
 	qualified := make([]*models.SpeedTestResult, 0)
 	for _, result := range rm.results {
-		if result.Status == "已完成" {
+		if isQualifiedStatus(result.Status) {
 			qualified = append(qualified, result)
 		}
 	}
 
+	sort.SliceStable(qualified, func(i, j int) bool {
+		return compareStability(qualified[i], qualified[j], false)
+	})
 	return qualified
+}
+
+// GetPingCompletedIPs returns IPs that finished long ping selection, sorted by rank
+func (rm *ResultManager) GetPingCompletedIPs() []string {
+	rm.mu.RLock()
+	defer rm.mu.RUnlock()
+
+	candidates := make([]*models.SpeedTestResult, 0)
+	for _, r := range rm.results {
+		if r.Phase == "ping_done" || r.Status == "Ping完成" || r.Status == "已完成" || r.Status == "低速" {
+			if r.PingSuccess > 0 {
+				candidates = append(candidates, r)
+			}
+		}
+	}
+
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return compareStability(candidates[i], candidates[j], false)
+	})
+
+	ips := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		ips = append(ips, c.IP)
+	}
+	return ips
+}
+
+func isQualifiedStatus(status string) bool {
+	return status == "已完成" || status == "Ping完成"
 }
 
 // GetStats returns current statistics
@@ -160,13 +274,8 @@ func (rm *ResultManager) GetStats() *models.TestStats {
 	rm.statsMu.RLock()
 	defer rm.statsMu.RUnlock()
 
-	return &models.TestStats{
-		Total:        rm.stats.Total,
-		Completed:    rm.stats.Completed,
-		Qualified:    rm.stats.Qualified,
-		CurrentIP:    rm.stats.CurrentIP,
-		CurrentSpeed: rm.stats.CurrentSpeed,
-	}
+	copyStats := *rm.stats
+	return &copyStats
 }
 
 // UpdateCurrentTest updates the current testing information
@@ -176,6 +285,18 @@ func (rm *ResultManager) UpdateCurrentTest(ip, speed string) {
 
 	rm.stats.CurrentIP = ip
 	rm.stats.CurrentSpeed = speed
+}
+
+// SetPhase updates the workflow phase and progress
+func (rm *ResultManager) SetPhase(phase, message string, pingCompleted bool, current, total int) {
+	rm.statsMu.Lock()
+	defer rm.statsMu.Unlock()
+
+	rm.stats.Phase = phase
+	rm.stats.PhaseMessage = message
+	rm.stats.PingCompleted = pingCompleted
+	rm.stats.PhaseCurrent = current
+	rm.stats.PhaseTotal = total
 }
 
 // SetTotal sets the total number of tests
@@ -192,15 +313,12 @@ func (rm *ResultManager) Clear() {
 	defer rm.mu.Unlock()
 
 	rm.results = make([]*models.SpeedTestResult, 0)
+	rm.ipIndex = make(map[string]int)
 	rm.ipSet = make(map[string]bool)
 
 	rm.statsMu.Lock()
 	rm.stats = &models.TestStats{
-		Total:        0,
-		Completed:    0,
-		Qualified:    0,
-		CurrentIP:    "",
-		CurrentSpeed: "",
+		Phase: "idle",
 	}
 	rm.statsMu.Unlock()
 }
@@ -212,18 +330,22 @@ func (rm *ResultManager) ExportToCSV(writer io.Writer, sortBy string, ascending 
 	csvWriter := csv.NewWriter(writer)
 	defer csvWriter.Flush()
 
-	// Write header
-	header := []string{"IP", "Status", "Latency(ms)", "Speed(Mbps)", "PeakSpeed(Mbps)", "DataCenter"}
+	header := []string{"Rank", "IP", "Status", "PingMethod", "AvgLatency(ms)", "MinLatency(ms)", "MaxLatency(ms)", "Jitter(ms)", "LossRate(%)", "Speed(Mbps)", "PeakSpeed(Mbps)", "DataCenter"}
 	if err := csvWriter.Write(header); err != nil {
 		return fmt.Errorf("failed to write CSV header: %w", err)
 	}
 
-	// Write data
 	for _, result := range results {
 		record := []string{
+			strconv.Itoa(result.Rank),
 			result.IP,
 			result.Status,
+			result.PingMethod,
 			result.Latency,
+			fmt.Sprintf("%.2f", result.MinLatencyMs),
+			fmt.Sprintf("%.2f", result.MaxLatencyMs),
+			fmt.Sprintf("%.2f", result.JitterMs),
+			fmt.Sprintf("%.1f", result.LossRate),
 			result.Speed,
 			fmt.Sprintf("%.2f", result.PeakSpeed),
 			result.DataCenter,
@@ -263,25 +385,29 @@ func (rm *ResultManager) ExportToTXT(writer io.Writer, sortBy string, ascending 
 	results := rm.GetSortedResults(sortBy, ascending)
 	stats := rm.GetStats()
 
-	// Write header
+	completionRate := 0.0
+	if stats.Total > 0 {
+		completionRate = float64(stats.Qualified) / float64(stats.Total) * 100
+	}
+
 	fmt.Fprintf(writer, "Cloudflare IP Speed Test Results\n")
 	fmt.Fprintf(writer, "Generated: %s\n", time.Now().Format("2006-01-02 15:04:05"))
 	fmt.Fprintf(writer, "Total Results: %d\n", len(results))
 	fmt.Fprintf(writer, "Qualified Results: %d\n", len(rm.GetQualifiedResults()))
-	fmt.Fprintf(writer, "Completion Rate: %.1f%%\n", float64(stats.Qualified)/float64(stats.Total)*100)
-	fmt.Fprintf(writer, "\n")
+	fmt.Fprintf(writer, "Completion Rate: %.1f%%\n\n", completionRate)
 
-	// Write table header
-	fmt.Fprintf(writer, "%-15s %-8s %-12s %-12s %-12s %-20s\n",
-		"IP", "Status", "Latency(ms)", "Speed(Mbps)", "Peak(Mbps)", "DataCenter")
-	fmt.Fprintf(writer, "%s\n", strings.Repeat("-", 85))
+	fmt.Fprintf(writer, "%-5s %-39s %-10s %-10s %-10s %-8s %-10s %-10s %-16s\n",
+		"Rank", "IP", "Status", "Avg(ms)", "Jitter", "Loss%", "Speed", "Peak", "DataCenter")
+	fmt.Fprintf(writer, "%s\n", strings.Repeat("-", 125))
 
-	// Write results
 	for _, result := range results {
-		fmt.Fprintf(writer, "%-15s %-8s %-12s %-12s %-12.2f %-20s\n",
+		fmt.Fprintf(writer, "%-5d %-39s %-10s %-10s %-10.2f %-8.1f %-10s %-10.2f %-16s\n",
+			result.Rank,
 			result.IP,
 			result.Status,
 			result.Latency,
+			result.JitterMs,
+			result.LossRate,
 			result.Speed,
 			result.PeakSpeed,
 			result.DataCenter)
@@ -317,29 +443,38 @@ func (rm *ResultManager) GetMemoryUsage() map[string]interface{} {
 	}
 }
 
-// updateStats updates internal statistics (must be called with lock held)
-func (rm *ResultManager) updateStats(result *models.SpeedTestResult) {
-	rm.statsMu.Lock()
-	defer rm.statsMu.Unlock()
-
-	rm.stats.Completed++
-	if result.Status == "已完成" {
-		rm.stats.Qualified++
+func (rm *ResultManager) recomputeStatsLocked() {
+	completed := 0
+	qualified := 0
+	for _, r := range rm.results {
+		if r.Status != "" && r.Status != "待测试" {
+			completed++
+		}
+		if isQualifiedStatus(r.Status) {
+			qualified++
+		}
 	}
+
+	rm.statsMu.Lock()
+	rm.stats.Completed = completed
+	rm.stats.Qualified = qualified
+	rm.statsMu.Unlock()
 }
 
-// removeOldestResult removes the oldest result to manage memory (must be called with lock held)
-func (rm *ResultManager) removeOldestResult() {
+func (rm *ResultManager) removeOldestResultLocked() {
 	if len(rm.results) == 0 {
 		return
 	}
 
-	// Remove the first (oldest) result
 	oldestResult := rm.results[0]
 	rm.results = rm.results[1:]
-
-	// Remove from IP set
 	delete(rm.ipSet, oldestResult.IP)
+
+	// Rebuild ipIndex after shift
+	rm.ipIndex = make(map[string]int, len(rm.results))
+	for i, r := range rm.results {
+		rm.ipIndex[r.IP] = i
+	}
 }
 
 // HasIP checks if an IP already exists in results

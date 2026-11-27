@@ -9,244 +9,180 @@
 </head>
 
 <body>
-    <div class="container">
-        <h1>🚀 Cloudflare IP 优选测速</h1>
+    <main class="app-shell">
+        <header class="app-header">
+            <div>
+                <h1>Cloudflare IP 优选测速</h1>
+                <p class="subtitle">用 Ping 和下载速度，快速找到当前网络更稳定的节点。</p>
+            </div>
+            <div class="header-status"><span class="status-dot"></span><span id="testStatus">就绪</span></div>
+        </header>
 
-        <!-- Configuration Panel -->
-        <div class="config-panel">
-            <h3 style="margin-top: 0; color: #333;">测试配置</h3>
+        <section class="workspace-card config-panel" aria-labelledby="configTitle">
+            <div class="section-heading">
+                <div>
+                    <h2 id="configTitle">开始一次测试</h2>
+                </div>
+                <span class="quiet-note">常用参数已预设，可直接开始</span>
+            </div>
 
-            <div class="config-row">
+            <div class="config-grid config-grid-primary">
                 <div class="config-item">
-                    <label for="ipType">IP类型</label>
+                    <label for="pingMethod">Ping 方式</label>
+                    <select id="pingMethod">
+                        <option value="icmp">ICMP Ping</option>
+                        <option value="tcp">TCP Ping</option>
+                    </select>
+                </div>
+                <div class="config-item">
+                    <label for="ipType">IP 类型</label>
                     <select id="ipType">
                         <option value="ipv4">IPv4</option>
                         <option value="ipv6">IPv6</option>
                     </select>
                 </div>
                 <div class="config-item">
-                    <label for="expectedServers">期待服务数</label>
-                    <input type="number" id="expectedServers" min="1">
+                    <label for="initialPingCount">初筛 IP 数量</label>
+                    <input type="number" id="initialPingCount" min="1" max="1000" value="100">
                 </div>
                 <div class="config-item">
-                    <label for="bandwidth">期望带宽 (Mbps)</label>
-                    <input type="number" id="bandwidth" min="1" step="0.1">
+                    <label for="concurrentWorkers">并发数</label>
+                    <input type="number" id="concurrentWorkers" min="1" max="100" value="10">
                 </div>
             </div>
 
-            <div class="config-row">
+            <div class="config-footer">
+                <span class="quiet-note">先筛选低延迟 IP，再勾选节点进行下载测速</span>
+                <button type="button" id="toggleAdvanced" class="text-button" aria-expanded="false" aria-controls="advancedConfig">更多设置 ⌄</button>
+            </div>
+
+            <div id="advancedConfig" class="advanced-config" style="display: none;">
+            <div class="config-grid config-grid-secondary">
                 <div class="config-item">
-                    <label for="timeout">超时 (秒)</label>
-                    <input type="number" id="timeout" min="1">
+                    <label for="longPingCandidates">长 Ping 候选数</label>
+                    <input type="number" id="longPingCandidates" min="1" max="100" value="6">
                 </div>
                 <div class="config-item">
-                    <label for="downloadTime">下载时间 (秒)</label>
-                    <input type="number" id="downloadTime" min="1">
+                    <label for="longPingCount">每 IP 次数</label>
+                    <input type="number" id="longPingCount" min="1" max="200" value="20">
                 </div>
                 <div class="config-item">
-                    <label for="concurrentWorkers">并发工作线程</label>
-                    <input type="number" id="concurrentWorkers" min="1" max="50" value="10">
+                    <label for="timeout">单次超时（秒）</label>
+                    <input type="number" id="timeout" min="1" max="300" value="5">
+                </div>
+                <div class="config-item">
+                    <label for="downloadTime">下载时长（秒）</label>
+                    <input type="number" id="downloadTime" min="1" max="300" value="10">
                 </div>
             </div>
 
-            <div class="config-row">
-                <div class="checkbox-group">
+            <div class="tls-option">
+                <label class="toggle-field" for="useTLS">
                     <input type="checkbox" id="useTLS">
-                    <label for="useTLS" style="margin-bottom: 0;">启用TLS</label>
-                </div>
+                    <span>TCP Ping 使用 TLS（443 端口）</span>
+                </label>
             </div>
 
-            <!-- Data Center Selection -->
-            <h3 style="margin-top: 20px; color: #333;">数据中心筛选</h3>
-
-            <div class="config-row">
-                <div class="config-item">
-                    <label for="datacenterMode">筛选模式</label>
-                    <select id="datacenterMode">
-                        <option value="all">全部数据中心</option>
-                        <option value="selected">指定数据中心</option>
-                    </select>
-                </div>
-            </div>
-
-            <div id="datacenterSelection" style="display: none; margin-top: 15px;">
-                <div class="config-item">
-                    <label>选择数据中心 (可多选)</label>
-                    <div id="datacenterList"
-                        style="max-height: 200px; overflow-y: auto; border: 1px solid #ddd; border-radius: 4px; padding: 10px; background: white;">
-                        <div style="text-align: center; color: #999; padding: 20px;">加载中...</div>
+                <div class="advanced-grid">
+                    <div class="config-item">
+                        <label for="initialPingProbes">初筛每 IP Ping 次数</label>
+                        <input type="number" id="initialPingProbes" min="1" max="10" value="3">
                     </div>
-                    <div style="margin-top: 10px; font-size: 12px; color: #666;">
-                        已选择: <span id="selectedCount">0</span> 个数据中心
+                    <div class="config-item">
+                        <label for="bandwidth">期望下载带宽（Mbps）</label>
+                        <input type="number" id="bandwidth" min="0.1" step="0.1" value="100">
                     </div>
-                </div>
-            </div>
-
-            <!-- Advanced Configuration -->
-            <div style="margin-top: 20px;">
-                <button type="button" id="toggleAdvanced" class="btn-secondary"
-                    style="font-size: 12px; padding: 8px 16px;">
-                    显示高级配置 ▼
-                </button>
-            </div>
-
-            <div id="advancedConfig"
-                style="display: none; margin-top: 15px; padding: 15px; background: #f9f9f9; border-radius: 4px;">
-                <h4 style="margin-top: 0; color: #333;">高级配置</h4>
-
-                <div class="config-row">
-                    <div class="checkbox-group">
-                        <input type="checkbox" id="enableMetrics">
-                        <label for="enableMetrics" style="margin-bottom: 0;">启用性能监控</label>
+                    <div class="config-item">
+                        <label for="expectedServers">期望服务数</label>
+                        <input type="number" id="expectedServers" min="1" max="100" value="3">
                     </div>
-                    <div class="checkbox-group">
-                        <input type="checkbox" id="enableErrorHandling">
-                        <label for="enableErrorHandling" style="margin-bottom: 0;">启用错误处理</label>
+                    <div class="config-item">
+                        <label for="datacenterMode">数据中心筛选</label>
+                        <select id="datacenterMode">
+                            <option value="all">全部数据中心</option>
+                            <option value="selected">指定数据中心</option>
+                        </select>
                     </div>
                 </div>
 
-                <h4 style="margin-top: 20px; color: #333;">下载地址配置</h4>
+                <div id="datacenterSelection" class="datacenter-selection" style="display: none;">
+                    <div class="subsection-heading">
+                        <span>选择数据中心</span>
+                        <span class="selection-count">已选 <strong id="selectedCount">0</strong> 个</span>
+                    </div>
+                    <div id="datacenterList" class="datacenter-list">
+                        <div class="loading-state">加载中...</div>
+                    </div>
+                </div>
 
+                <div class="advanced-divider"></div>
+                <div class="subsection-heading"><span>下载地址</span><span class="quiet-note">用于下载测速</span></div>
                 <div id="urlsContainer"></div>
             </div>
 
-            <h3 style="margin-top: 20px; color: #333;">数据文件状态</h3>
+            <div class="file-status" id="filesStatusContainer"></div>
+        </section>
 
-            <div id="filesStatusContainer"
-                style="background: white; padding: 15px; border-radius: 4px; margin-bottom: 20px;"></div>
-        </div>
+        <section class="action-row" aria-label="测试操作">
+            <div class="primary-actions">
+                <button class="btn-primary" id="startBtn" onclick="startTestWithAutoSave()">开始 Ping 优选</button>
+                <button class="btn-success" id="downloadTestBtn" onclick="startDownloadTest()" style="display: none;">开始下载测速</button>
+                <button class="btn-danger" id="stopBtn" onclick="stopTest()" disabled>停止</button>
+            </div>
+            <div class="secondary-actions">
+                <button class="btn-ghost" id="updateBtn" onclick="updateData()">更新数据</button>
+                <button class="btn-ghost" id="exportBtn" onclick="showExportOptions()">导出结果</button>
+                <button class="btn-ghost" id="clearBtn" onclick="clearResults()">清空结果</button>
+            </div>
+        </section>
 
-        <!-- Button Group -->
-        <div class="button-group">
-            <button class="btn-primary" id="startBtn" onclick="startTestWithAutoSave()">开始测试</button>
-            <button class="btn-danger" id="stopBtn" onclick="stopTest()" disabled>停止测试</button>
-            <button class="btn-warning" id="clearBtn" onclick="clearResults()">清空结果</button>
-            <button class="btn-info" id="updateBtn" onclick="updateData()">更新数据</button>
-            <button class="btn-success" id="exportBtn" onclick="showExportOptions()">导出结果</button>
-        </div>
+        <section class="metrics-strip" aria-label="测试概览">
+            <div class="metric-summary"><span>阶段进度</span><strong id="progress">0/0</strong></div>
+            <div class="metric-summary"><span>最优平均延迟</span><strong id="bestLatency">- ms</strong></div>
+            <div class="metric-summary"><span>平均下载速度</span><strong id="avgSpeed">- Mbps</strong></div>
+            <div class="metric-summary"><span>峰值下载速度</span><strong id="peakSpeed">- Mbps</strong></div>
+        </section>
 
-        <!-- Export Options Modal -->
-        <div id="exportModal"
-            style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 1000;">
-            <div
-                style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; padding: 30px; border-radius: 8px; min-width: 300px;">
-                <h3 style="margin-top: 0;">导出测试结果</h3>
-                <div style="margin: 20px 0;">
-                    <label>导出格式:</label>
-                    <select id="exportFormat" style="width: 100%; margin-top: 5px; padding: 8px;">
-                        <option value="csv">CSV 格式</option>
-                        <option value="json">JSON 格式</option>
-                        <option value="txt">文本格式</option>
+        <section class="workspace-card results-panel">
+            <div class="results-toolbar">
+                <div>
+                    <h2>可用节点</h2>
+                </div>
+                <div class="results-controls">
+                    <select id="resultSort" aria-label="结果排序">
+                        <option value="stability">综合稳定性</option>
+                        <option value="latency">延迟</option>
+                        <option value="loss">丢包率</option>
+                        <option value="jitter">抖动</option>
+                        <option value="speed">下载速度</option>
+                        <option value="datacenter">数据中心</option>
                     </select>
-                </div>
-                <div style="margin: 20px 0;">
-                    <label>排序方式:</label>
-                    <select id="exportSort" style="width: 100%; margin-top: 5px; padding: 8px;">
-                        <option value="speed">按速度排序</option>
-                        <option value="latency">按延迟排序</option>
-                        <option value="datacenter">按数据中心排序</option>
+                    <select id="resultOrder" aria-label="排序方向">
+                        <option value="desc">优先显示最佳</option>
+                        <option value="asc">反向排列</option>
                     </select>
-                </div>
-                <div style="margin: 20px 0;">
-                    <label>
-                        <input type="checkbox" id="exportAscending"> 升序排列
-                    </label>
-                </div>
-                <div style="display: flex; gap: 10px; justify-content: flex-end;">
-                    <button class="btn-secondary" onclick="hideExportOptions()">取消</button>
-                    <button class="btn-primary" onclick="exportResults()">导出</button>
+                    <button class="btn-ghost compact" onclick="refreshResults()">刷新</button>
+                    <button class="btn-ghost compact" onclick="toggleQualifiedOnly()" id="qualifiedToggle" aria-pressed="false">仅显示优选节点</button>
                 </div>
             </div>
-        </div>
+            <div id="resultsContainer"><div class="empty-state">完成一次 Ping 测试后，结果会显示在这里。</div></div>
+        </section>
+    </main>
 
-        <!-- Status Panel -->
-        <div class="status-panel">
-            <div class="status-item">
-                <div class="status-label">测试进度</div>
-                <div class="status-value" id="progress">0/0</div>
+    <div id="exportModal" class="modal-backdrop" style="display: none;">
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="exportTitle">
+            <div class="modal-header"><div><p class="section-kicker">导出</p><h2 id="exportTitle">导出测试结果</h2></div><button class="icon-button" onclick="hideExportOptions()" aria-label="关闭">×</button></div>
+            <div class="modal-fields">
+                <div class="config-item"><label for="exportFormat">文件格式</label><select id="exportFormat"><option value="csv">CSV</option><option value="json">JSON</option><option value="txt">文本</option></select></div>
+                <div class="config-item"><label for="exportSort">排序方式</label><select id="exportSort"><option value="stability">综合稳定性</option><option value="latency">延迟</option><option value="loss">丢包率</option><option value="speed">下载速度</option><option value="datacenter">数据中心</option></select></div>
+                <label class="toggle-field"><input type="checkbox" id="exportAscending"><span>反向排列</span></label>
             </div>
-            <div class="status-item">
-                <div class="status-label">当前速度</div>
-                <div class="status-value" id="currentSpeed">- Mbps</div>
-            </div>
-            <div class="status-item">
-                <div class="status-label">平均速度</div>
-                <div class="status-value" id="avgSpeed">- Mbps</div>
-            </div>
-            <div class="status-item">
-                <div class="status-label">峰值速度</div>
-                <div class="status-value" id="peakSpeed">- Mbps</div>
-            </div>
-            <div class="status-item">
-                <div class="status-label">测试状态</div>
-                <div class="status-value" id="testStatus">就绪</div>
-            </div>
-        </div>
-
-        <!-- Real-time Speed Chart -->
-        <div id="speedChartContainer"
-            style="display: none; margin: 20px 0; padding: 20px; background: #f5f5f5; border-radius: 8px;">
-            <h3 style="margin-top: 0; color: #333;">实时速度图表</h3>
-            <canvas id="speedChart" width="800" height="200"
-                style="width: 100%; max-width: 800px; height: 200px; background: white; border-radius: 4px;"></canvas>
-            <div style="margin-top: 10px; display: flex; justify-content: space-between; font-size: 12px; color: #666;">
-                <span>平滑速度: <span id="smoothedSpeed">- Mbps</span></span>
-                <span>样本数: <span id="sampleCount">0</span></span>
-                <span>数据传输: <span id="dataTransfer">0 MB</span></span>
-            </div>
-        </div>
-
-        <!-- Performance Metrics -->
-        <div id="metricsContainer" style="display: none; margin: 20px 0;">
-            <h3 style="color: #333;">性能指标</h3>
-            <div
-                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; margin-bottom: 20px;">
-                <div style="background: white; padding: 15px; border-radius: 4px; border-left: 4px solid #667eea;">
-                    <div style="font-size: 12px; color: #666; margin-bottom: 5px;">测试统计</div>
-                    <div style="font-size: 14px;">
-                        成功: <span id="testsSuccessful">0</span> /
-                        失败: <span id="testsFailed">0</span> /
-                        总计: <span id="testsTotal">0</span>
-                    </div>
-                </div>
-                <div style="background: white; padding: 15px; border-radius: 4px; border-left: 4px solid #48bb78;">
-                    <div style="font-size: 12px; color: #666; margin-bottom: 5px;">延迟统计</div>
-                    <div style="font-size: 14px;">
-                        平均: <span id="avgLatency">- ms</span> /
-                        最小: <span id="minLatency">- ms</span> /
-                        最大: <span id="maxLatency">- ms</span>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Results Panel -->
-        <div class="results-panel">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-                <h2 style="margin: 0;">测试结果</h2>
-                <div style="display: flex; gap: 10px; align-items: center;">
-                    <select id="resultSort" style="padding: 5px;">
-                        <option value="speed">按速度排序</option>
-                        <option value="latency">按延迟排序</option>
-                        <option value="datacenter">按数据中心排序</option>
-                    </select>
-                    <select id="resultOrder" style="padding: 5px;">
-                        <option value="desc">降序</option>
-                        <option value="asc">升序</option>
-                    </select>
-                    <button class="btn-secondary" onclick="refreshResults()"
-                        style="padding: 5px 10px; font-size: 12px;">刷新</button>
-                    <button class="btn-secondary" onclick="toggleQualifiedOnly()" id="qualifiedToggle"
-                        style="padding: 5px 10px; font-size: 12px;">仅显示合格</button>
-                </div>
-            </div>
-            <div id="resultsContainer">
-                <div class="empty-state">暂无测试结果</div>
-            </div>
+            <div class="modal-actions"><button class="btn-ghost" onclick="hideExportOptions()">取消</button><button class="btn-primary" onclick="exportResults()">导出文件</button></div>
         </div>
     </div>
+
+    <div id="copyToast" class="copy-toast" role="status" aria-live="polite"></div>
     <script src="api.js"></script>
-    <script src="chart.js"></script>
     <script src="ui.js"></script>
     <script src="app.js"></script>
 </body>

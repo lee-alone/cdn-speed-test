@@ -46,7 +46,24 @@ const API = {
 
     async startTest() {
         const response = await fetch('/api/start', { method: 'POST' });
-        if (!response.ok) throw new Error('Failed to start test');
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error || 'Failed to start test');
+        }
+        return response.json();
+    },
+
+    async startDownloadTest(ips) {
+        const response = await fetch('/api/speedtest/download', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ips: ips || [] })
+        });
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error || 'Failed to start download test');
+        }
+        return response.json();
     },
 
     async stopTest() {
@@ -59,13 +76,16 @@ const API = {
         if (!response.ok) throw new Error('Failed to clear results');
     },
 
-    async updateData(force) {
+    async updateData() {
         const response = await fetch('/api/update', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ force })
+            body: JSON.stringify({ force: true })
         });
-        if (!response.ok) throw new Error('Failed to update data');
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error || 'Failed to update data');
+        }
         return response.json();
     },
 
@@ -103,30 +123,5 @@ const API = {
         const response = await fetch('/api/stats');
         if (!response.ok) throw new Error('Failed to fetch stats');
         return response.json();
-    },
-
-    async getMetrics() {
-        const response = await fetch('/api/metrics');
-        return response.ok ? response.json() : null;
-    },
-
-    async getSmoothedSpeed() {
-        const response = await fetch('/api/metrics/speed/smoothed');
-        return response.ok ? response.json() : null;
-    },
-
-    async getSampleCount(count = 10) {
-        const response = await fetch(`/api/metrics/speed/samples?count=${count}`);
-        return response.ok ? response.json() : null;
-    },
-
-    async getErrorStats() {
-        const response = await fetch('/api/errors/stats');
-        return response.ok ? response.json() : null;
-    },
-
-    async getPerformanceMetrics() {
-        const response = await fetch('/api/metrics/performance');
-        return response.ok ? response.json() : null;
     }
 };

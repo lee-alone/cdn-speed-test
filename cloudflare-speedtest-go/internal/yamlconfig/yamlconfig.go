@@ -22,16 +22,21 @@ type Config struct {
 
 // TestConfig represents test-related settings
 type TestConfig struct {
-	ExpectedServers   int     `yaml:"expected_servers" json:"expected_servers"`
-	UseTLS            bool    `yaml:"use_tls" json:"use_tls"`
-	IPType            string  `yaml:"ip_type" json:"ip_type"`
-	Bandwidth         float64 `yaml:"bandwidth" json:"bandwidth"`
-	Timeout           int     `yaml:"timeout" json:"timeout"`
-	DownloadTime      int     `yaml:"download_time" json:"download_time"`
-	FilePath          string  `yaml:"file_path" json:"file_path"`
-	DataCenterFilter  string  `yaml:"datacenter_filter" json:"datacenter_filter"`
-	ConcurrentWorkers int     `yaml:"concurrent_workers" json:"concurrent_workers"`
-	SampleInterval    int     `yaml:"sample_interval" json:"sample_interval"`
+	ExpectedServers    int     `yaml:"expected_servers" json:"expected_servers"`
+	UseTLS             bool    `yaml:"use_tls" json:"use_tls"`
+	IPType             string  `yaml:"ip_type" json:"ip_type"`
+	Bandwidth          float64 `yaml:"bandwidth" json:"bandwidth"`
+	Timeout            int     `yaml:"timeout" json:"timeout"`
+	DownloadTime       int     `yaml:"download_time" json:"download_time"`
+	FilePath           string  `yaml:"file_path" json:"file_path"`
+	DataCenterFilter   string  `yaml:"datacenter_filter" json:"datacenter_filter"`
+	ConcurrentWorkers  int     `yaml:"concurrent_workers" json:"concurrent_workers"`
+	SampleInterval     int     `yaml:"sample_interval" json:"sample_interval"`
+	PingMethod         string  `yaml:"ping_method" json:"ping_method"`
+	InitialPingCount   int     `yaml:"initial_ping_count" json:"initial_ping_count"`
+	InitialPingProbes  int     `yaml:"initial_ping_probes" json:"initial_ping_probes"`
+	LongPingCandidates int     `yaml:"long_ping_candidates" json:"long_ping_candidates"`
+	LongPingCount      int     `yaml:"long_ping_count" json:"long_ping_count"`
 }
 
 // DownloadConfig represents download-related settings
@@ -58,16 +63,21 @@ type AdvancedConfig struct {
 func DefaultConfig() *Config {
 	return &Config{
 		Test: TestConfig{
-			ExpectedServers:   3,
-			UseTLS:            false,
-			IPType:            "ipv6",
-			Bandwidth:         100,
-			Timeout:           5,
-			DownloadTime:      10,
-			FilePath:          "./",
-			DataCenterFilter:  "all",
-			ConcurrentWorkers: 10,
-			SampleInterval:    1,
+			ExpectedServers:    3,
+			UseTLS:             false,
+			IPType:             "ipv6",
+			Bandwidth:          100,
+			Timeout:            5,
+			DownloadTime:       10,
+			FilePath:           "./",
+			DataCenterFilter:   "all",
+			ConcurrentWorkers:  10,
+			SampleInterval:     1,
+			PingMethod:         "icmp",
+			InitialPingCount:   100,
+			InitialPingProbes:  3,
+			LongPingCandidates: 6,
+			LongPingCount:      20,
 		},
 		Download: DownloadConfig{
 			URLs: map[string]string{
@@ -158,6 +168,21 @@ func mergeWithDefaults(cfg *Config) {
 	}
 	if cfg.Test.SampleInterval == 0 {
 		cfg.Test.SampleInterval = defaults.Test.SampleInterval
+	}
+	if cfg.Test.PingMethod == "" {
+		cfg.Test.PingMethod = defaults.Test.PingMethod
+	}
+	if cfg.Test.InitialPingCount == 0 {
+		cfg.Test.InitialPingCount = defaults.Test.InitialPingCount
+	}
+	if cfg.Test.InitialPingProbes == 0 {
+		cfg.Test.InitialPingProbes = defaults.Test.InitialPingProbes
+	}
+	if cfg.Test.LongPingCandidates == 0 {
+		cfg.Test.LongPingCandidates = defaults.Test.LongPingCandidates
+	}
+	if cfg.Test.LongPingCount == 0 {
+		cfg.Test.LongPingCount = defaults.Test.LongPingCount
 	}
 
 	// Merge download config
@@ -313,6 +338,46 @@ func (cfg *Config) Validate() error {
 			Field:   "test.sample_interval",
 			Value:   cfg.Test.SampleInterval,
 			Message: "must be between 1 and 60 seconds",
+		})
+	}
+
+	if cfg.Test.PingMethod != "icmp" && cfg.Test.PingMethod != "tcp" {
+		errors = append(errors, ValidationError{
+			Field:   "test.ping_method",
+			Value:   cfg.Test.PingMethod,
+			Message: "must be 'icmp' or 'tcp'",
+		})
+	}
+
+	if cfg.Test.InitialPingCount < 1 || cfg.Test.InitialPingCount > 1000 {
+		errors = append(errors, ValidationError{
+			Field:   "test.initial_ping_count",
+			Value:   cfg.Test.InitialPingCount,
+			Message: "must be between 1 and 1000",
+		})
+	}
+
+	if cfg.Test.InitialPingProbes < 1 || cfg.Test.InitialPingProbes > 10 {
+		errors = append(errors, ValidationError{
+			Field:   "test.initial_ping_probes",
+			Value:   cfg.Test.InitialPingProbes,
+			Message: "must be between 1 and 10",
+		})
+	}
+
+	if cfg.Test.LongPingCandidates < 1 || cfg.Test.LongPingCandidates > 100 {
+		errors = append(errors, ValidationError{
+			Field:   "test.long_ping_candidates",
+			Value:   cfg.Test.LongPingCandidates,
+			Message: "must be between 1 and 100",
+		})
+	}
+
+	if cfg.Test.LongPingCount < 1 || cfg.Test.LongPingCount > 200 {
+		errors = append(errors, ValidationError{
+			Field:   "test.long_ping_count",
+			Value:   cfg.Test.LongPingCount,
+			Message: "must be between 1 and 200",
 		})
 	}
 
