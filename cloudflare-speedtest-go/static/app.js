@@ -7,6 +7,7 @@ let datacenters = [];
 let testTimeoutId = null;
 let pollTimerId = null;
 let selectedIPs = new Set();
+let selectedSearchPending = false;
 
 // Helpers
 function parseAndSortDatacenters(rawDatacenters) {
@@ -99,10 +100,10 @@ window.copyIPAddress = async function (event, ip, boxEl) {
             document.execCommand('copy');
             document.body.removeChild(textarea);
         }
-        const card = boxEl ? boxEl.closest('.ip-card') : null;
-        if (card) {
-            card.classList.add('card-copied');
-            setTimeout(() => card.classList.remove('card-copied'), 800);
+        const row = boxEl ? boxEl.closest('.ip-row') : null;
+        if (row) {
+            row.classList.add('row-copied');
+            setTimeout(() => row.classList.remove('row-copied'), 800);
         }
         UI.showToast(`已复制 IP: ${ip}`);
     } catch (err) {
@@ -127,6 +128,10 @@ window.startTestWithAutoSave = async function () {
         const selectedDatacenters = Array.from(document.querySelectorAll('input[name="datacenter"]:checked')).map(cb => cb.value);
         const config = buildConfigFromUI();
 
+        if (config.ui.datacenter_filter === 'selected' && selectedDatacenters.length === 0) {
+            throw new Error('请至少选择一个数据中心');
+        }
+
         const validateResult = await API.validateConfig(config);
         if (!validateResult.valid) throw new Error(validateResult.error || '配置验证失败');
 
@@ -149,7 +154,9 @@ async function startPingTest() {
     results = [];
     UI.renderResults('resultsContainer', []);
     resetStats();
-    beginTestingUI('正在准备 Ping 优选...');
+    selectedSearchPending = currentConfig.ui?.datacenter_filter === 'selected';
+    setQualifiedOnly(false);
+    beginTestingUI('正在准备 Ping 优选...', selectedSearchPending);
 
     try {
         await API.startTest();
@@ -189,7 +196,7 @@ window.startDownloadTest = async function () {
     }
 };
 
-function beginTestingUI(statusText) {
+function beginTestingUI(statusText, continuousSearch = false) {
     isTesting = true;
     UI.setButtonDisabled('startBtn', true);
     UI.setButtonDisabled('stopBtn', false);
@@ -197,7 +204,10 @@ function beginTestingUI(statusText) {
     UI.updateElementText('testStatus', statusText);
 
     if (testTimeoutId) clearTimeout(testTimeoutId);
-    testTimeoutId = setTimeout(() => {
+    testTimeoutId = null;
+    // Selected searches intentionally continue until enough nodes are found,
+    // the address source ends, or the user stops the search.
+    if (!continuousSearch) testTimeoutId = setTimeout(() => {
         if (isTesting) {
             UI.showAlert('测试超时，自动停止。请检查网络连接或配置。');
             window.stopTest();
@@ -220,6 +230,15 @@ window.stopTest = async function () {
     try {
         await API.stopTest();
         const status = await API.getStatus().catch(() => ({}));
+        if (status.testing) {
+            UI.updateElementText('testStatus', '正在停止并保留已完成的节点...');
+            schedulePolling();
+            return;
+        }
+        if (selectedSearchPending) {
+            selectedSearchPending = false;
+            setQualifiedOnly(true);
+        }
         await fetchAndRenderResults();
         endTestingUI(status.phase_message || '已停止', Boolean(status.ping_completed));
     } catch (error) {
@@ -316,7 +335,7 @@ window.exportResults = async function () {
     const sort = document.getElementById('exportSort').value;
     const ascending = document.getElementById('exportAscending').checked;
     const order = ascending ? 'asc' : 'desc';
-    const url = `/api/results/export/${format}?sort=${sort}&order=${order}`;
+    const url = `/api/results/export/${format}?sort=${sort}&order=${order}&qualified=${showQualifiedOnly}`;
 
     try {
         const response = await fetch(url);
@@ -338,6 +357,11 @@ window.exportResults = async function () {
 
 window.toggleDatacenterSelection = async function () {
     const mode = document.getElementById('datacenterMode').value;
+    UI.updateElementText('initialPingCountLabel', mode === 'selected' ? '每轮读取 IP 数量' : '初筛 IP 数量');
+    UI.updateElementText('longPingCandidatesLabel', mode === 'selected' ? '每批长 Ping 验证数' : '长 Ping 候选数');
+    UI.updateElementText('workflowHint', mode === 'selected'
+        ? '分批 Ping 与机房查询同时推进，找到目标数量或地址耗尽后结束；可随时停止'
+        : '先筛选低延迟 IP，再勾选节点进行下载测速');
     UI.updateElementDisplay('datacenterSelection', mode === 'selected' ? 'block' : 'none');
     if (mode === 'selected' && datacenters.length === 0) loadDatacenters();
 };
@@ -361,13 +385,17 @@ window.refreshResults = () => {
 };
 
 window.toggleQualifiedOnly = () => {
-    showQualifiedOnly = !showQualifiedOnly;
+    setQualifiedOnly(!showQualifiedOnly);
+    fetchAndRenderResults();
+};
+
+function setQualifiedOnly(enabled) {
+    showQualifiedOnly = enabled;
     const button = document.getElementById('qualifiedToggle');
     button.textContent = showQualifiedOnly ? '显示全部' : '仅显示优选节点';
     button.classList.toggle('is-active', showQualifiedOnly);
     button.setAttribute('aria-pressed', String(showQualifiedOnly));
-    fetchAndRenderResults();
-};
+}
 
 async function fetchAndRenderResults() {
     try {
@@ -432,6 +460,10 @@ function schedulePolling() {
 async function pollProgress() {
     try {
         const [status, stats] = await Promise.all([API.getStatus(), API.getStats()]);
+        if (!status.testing && selectedSearchPending) {
+            selectedSearchPending = false;
+            setQualifiedOnly(true);
+        }
         await fetchAndRenderResults();
 
         if (status.phase_total > 0) {
@@ -517,9 +549,16 @@ window.addEventListener('load', async () => {
                 UI.updateElementText('testStatus', status.phase_message);
             }
             if (status.testing) {
-                beginTestingUI(status.phase_message || '测试进行中...');
+                selectedSearchPending = ['datacenter_search', 'long_ping'].includes(status.phase)
+                    && document.getElementById('datacenterMode').value === 'selected';
+                beginTestingUI(status.phase_message || '测试进行中...', selectedSearchPending);
                 schedulePolling();
             } else {
+                if (document.getElementById('datacenterMode').value === 'selected'
+                    && ['ping_completed', 'stopped', 'completed'].includes(status.phase)) {
+                    setQualifiedOnly(true);
+                    await fetchAndRenderResults();
+                }
                 updateDownloadButtonVisibility(Boolean(status.ping_completed));
             }
         }

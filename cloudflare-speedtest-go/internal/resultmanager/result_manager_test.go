@@ -2,6 +2,7 @@ package resultmanager
 
 import (
 	"cloudflare-speedtest/pkg/models"
+	"fmt"
 	"testing"
 )
 
@@ -55,5 +56,22 @@ func TestUpsertAndSorting(t *testing.T) {
 	eligible := rm.GetPingCompletedIPs()
 	if len(eligible) != 2 || eligible[0] != "1.0.0.1" {
 		t.Fatalf("unexpected ping completed IPs: %v", eligible)
+	}
+}
+
+func TestContinuousScanPreservesDeliveryAndSnapshots(t *testing.T) {
+	rm := New(3)
+	result := &models.SpeedTestResult{IP: "winner", Status: "Ping完成", Phase: "ping_done", PingSuccess: 20}
+	rm.UpsertResult(result)
+	result.Status = "区域不符"
+	for i := 0; i < 20; i++ {
+		rm.UpsertResult(&models.SpeedTestResult{IP: fmt.Sprint(i), Status: "区域不符"})
+	}
+	qualified := rm.GetQualifiedResults()
+	if len(qualified) != 1 || qualified[0].IP != "winner" {
+		t.Fatalf("delivery evicted or mutated: %+v", qualified)
+	}
+	if rm.GetResultCount() != 3 {
+		t.Fatalf("unbounded scan history: %d", rm.GetResultCount())
 	}
 }

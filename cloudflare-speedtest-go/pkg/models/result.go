@@ -3,8 +3,8 @@ package models
 // SpeedTestResult represents a single IP ping/speed test result
 type SpeedTestResult struct {
 	IP             string
-	Status         string // 待测试, 初筛Ping, 初筛完成, 长Ping中, Ping完成, 测速中, 已完成, 低速, 无效
-	Phase          string // initial_ping, long_ping, ping_done, speed_test, completed
+	Status         string // 待测试, 初筛完成, 区域符合, 区域不符, 机房未知, 机房查询失败, 长Ping中, Ping完成, 测速中, 已完成, 低速, 无效
+	Phase          string // initial_ping, datacenter_filter, long_ping, ping_done, speed_test, completed
 	PingMethod     string // icmp or tcp
 	Latency        string // ms (formatted average latency for compatibility)
 	AvgLatencyMs   float64
@@ -40,7 +40,7 @@ type TestStats struct {
 	Qualified     int
 	CurrentIP     string
 	CurrentSpeed  string
-	Phase         string // idle, initial_ping, datacenter_filter, long_ping, ping_completed, speed_test, completed, stopped
+	Phase         string // idle, initial_ping, datacenter_search, datacenter_filter, long_ping, ping_completed, speed_test, completed, stopped
 	PhaseMessage  string
 	PingCompleted bool
 	PhaseCurrent  int

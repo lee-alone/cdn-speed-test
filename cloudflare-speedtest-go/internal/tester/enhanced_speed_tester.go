@@ -2,6 +2,7 @@ package tester
 
 import (
 	"cloudflare-speedtest/pkg/models"
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -18,6 +19,12 @@ type SpeedSample struct {
 	Speed     float64   `json:"speed"`    // Speed in Mbps
 	Bytes     int64     `json:"bytes"`    // Bytes downloaded at this point
 	Duration  float64   `json:"duration"` // Duration in seconds
+}
+
+type DataCenterHTTPError struct{ StatusCode int }
+
+func (e *DataCenterHTTPError) Error() string {
+	return fmt.Sprintf("机房查询返回 HTTP %d", e.StatusCode)
 }
 
 // EnhancedSpeedTester provides advanced speed testing with sliding window algorithm
@@ -51,6 +58,11 @@ func (est *EnhancedSpeedTester) SetConfig(domain, filePath string, downloadTime 
 
 // TestDataCenterOnly tests only the data center information (for concurrent phase)
 func (est *EnhancedSpeedTester) TestDataCenterOnly(ip string, useTLS bool, timeout int) (string, float64, error) {
+	return est.TestDataCenterOnlyContext(context.Background(), ip, useTLS, timeout)
+}
+
+// TestDataCenterOnlyContext allows search cancellation to abort active requests.
+func (est *EnhancedSpeedTester) TestDataCenterOnlyContext(ctx context.Context, ip string, useTLS bool, timeout int) (string, float64, error) {
 	protocol := "http"
 	port := "80"
 	if useTLS {
@@ -66,7 +78,7 @@ func (est *EnhancedSpeedTester) TestDataCenterOnly(ip string, useTLS bool, timeo
 	url := fmt.Sprintf("%s://%s:%s/cdn-cgi/trace", protocol, ip, port)
 
 	start := time.Now()
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return "", -1, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -78,6 +90,9 @@ func (est *EnhancedSpeedTester) TestDataCenterOnly(ip string, useTLS bool, timeo
 	req.Header.Set("Cache-Control", "no-cache")
 
 	client := est.createHTTPClient(useTLS, timeout, timeout)
+	defer client.CloseIdleConnections()
+	// A redirect must not silently identify a different IP's datacenter.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", -1, fmt.Errorf("failed to get datacenter info: %w", err)
@@ -87,10 +102,10 @@ func (est *EnhancedSpeedTester) TestDataCenterOnly(ip string, useTLS bool, timeo
 	latency := time.Since(start).Seconds() * 1000 // Convert to milliseconds
 
 	if resp.StatusCode != 200 {
-		return "", latency, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+		return "", latency, &DataCenterHTTPError{StatusCode: resp.StatusCode}
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
 	if err != nil {
 		return "", latency, fmt.Errorf("failed to read response: %w", err)
 	}

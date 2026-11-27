@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -73,14 +74,21 @@ func (s *Server) runPingWorkflow(ctx context.Context) {
 		initialCount = 100
 	}
 
-	ips, err := s.ipReader.ReadIPs(s.config.Test.IPType, initialCount)
+	selected := s.coloManager.GetFilterMode() == "selected"
+	var ips []string
+	var sequence *tester.IPSequence
+	if selected {
+		sequence, err = s.ipReader.OpenSequence(s.config.Test.IPType)
+	} else {
+		ips, err = s.ipReader.ReadIPs(s.config.Test.IPType, initialCount)
+	}
 	if err != nil {
 		fmt.Printf("Failed to read IPs: %v\n", err)
 		s.resultManager.SetPhase("stopped", fmt.Sprintf("读取IP失败: %v", err), false, 0, 0)
 		return
 	}
 
-	if len(ips) == 0 {
+	if !selected && len(ips) == 0 {
 		s.resultManager.SetPhase("stopped", "没有可用的IP地址", false, 0, 0)
 		return
 	}
@@ -89,6 +97,23 @@ func (s *Server) runPingWorkflow(ctx context.Context) {
 
 	enhancedTester := tester.NewEnhanced(s.config.Test.Timeout)
 	enhancedTester.SetConfig(domain, filePath, float64(s.config.Test.DownloadTime))
+	history := s.loadIPHistory(domain)
+	defer func() {
+		if historyErr := history.flush(); historyErr != nil {
+			fmt.Printf("Unable to save colo IP history: %v\n", historyErr)
+		}
+	}()
+	checkDataCenter := func(requestCtx context.Context, ip string) (string, error) {
+		dc, _, queryErr := enhancedTester.TestDataCenterOnlyContext(requestCtx, ip, s.config.Test.UseTLS, s.config.Test.Timeout)
+		if queryErr == nil && dc != "" {
+			if historyErr := history.observe(ip, dc); historyErr != nil {
+				fmt.Printf("Unable to save colo IP history: %v\n", historyErr)
+			}
+		} else if !selected && requestCtx.Err() == nil {
+			history.failed(ip)
+		}
+		return dc, queryErr
+	}
 
 	workflow := tester.NewPingWorkflow()
 	wfCfg := tester.PingWorkflowConfig{
@@ -101,13 +126,19 @@ func (s *Server) runPingWorkflow(ctx context.Context) {
 		LongPingCount:      s.config.Test.LongPingCount,
 		LongPingInterval:   300 * time.Millisecond,
 		DataCenterFilter:   s.coloManager.GetFilterMode(),
+		ExpectedServers:    s.config.Test.ExpectedServers,
+		InitialPingCount:   initialCount,
 	}
 
-	winners := workflow.Run(ctx, ips, wfCfg, tester.PingWorkflowCallbacks{
+	var scanned atomic.Int64
+	callbacks := tester.PingWorkflowCallbacks{
 		OnPhaseChange: func(phase, message string, current, total int) {
 			s.resultManager.SetPhase(phase, message, false, current, total)
 		},
 		OnResultUpdate: func(result *models.SpeedTestResult) {
+			if selected && result.Phase == "initial_ping" {
+				s.resultManager.SetTotal(int(scanned.Add(1)))
+			}
 			s.resultManager.UpsertResult(result)
 			if result.Phase == "long_ping" || result.Phase == "ping_done" {
 				s.resultManager.UpdateCurrentTest(result.IP, "")
@@ -117,21 +148,52 @@ func (s *Server) runPingWorkflow(ctx context.Context) {
 			}
 		},
 		CheckDataCenter: func(ip string) (string, error) {
-			dc, _, err := enhancedTester.TestDataCenterOnly(ip, s.config.Test.UseTLS, s.config.Test.Timeout)
-			return dc, err
+			return checkDataCenter(ctx, ip)
 		},
+		CheckDataCenterContext: checkDataCenter,
 		FilterDataCenter: func(dc string) bool {
 			return s.coloManager.FilterByDataCenter(dc)
 		},
 		FriendlyDCName: func(dc string) string {
 			return s.coloManager.GetFriendlyName(dc)
 		},
-	})
+	}
+	var winners []*models.SpeedTestResult
+	if selected {
+		historical := history.candidates(s.config.Test.IPType, s.coloManager.FilterByDataCenter)
+		historyCount := sequence.SeedCandidates(historical)
+		phaseChange := callbacks.OnPhaseChange
+		callbacks.OnPhaseChange = func(phase, message string, current, total int) {
+			if historyCount > 0 && phase == "datacenter_search" {
+				message = fmt.Sprintf("已载入 %d 个历史代表地址；%s", historyCount, message)
+			}
+			phaseChange(phase, message, current, total)
+		}
+		callbacks.OnCandidateFeedback = func(ip string, outcome tester.CandidateFeedback) {
+			sequence.ReportFeedback(ip, outcome)
+			if outcome == tester.CandidateUnavailable || outcome == tester.CandidateValidationFailed {
+				history.failed(ip)
+			}
+		}
+		winners, err = workflow.RunSelected(ctx, wfCfg, sequence.NextBatch, callbacks)
+	} else {
+		winners = workflow.Run(ctx, ips, wfCfg, callbacks)
+	}
 
 	s.resultManager.UpdateCurrentTest("", "")
 
 	if ctx.Err() != nil {
 		s.resultManager.SetPhase("stopped", "测试已停止", len(winners) > 0, 0, 0)
+		return
+	}
+	if selected {
+		message := fmt.Sprintf("指定机房优选完成：已找到 %d/%d 个合格节点，可进行下载测速", len(winners), wfCfg.ExpectedServers)
+		if err != nil {
+			message = fmt.Sprintf("搜索结束：已找到 %d/%d 个合格节点；%v", len(winners), wfCfg.ExpectedServers, err)
+		} else if len(winners) < wfCfg.ExpectedServers {
+			message = fmt.Sprintf("地址来源已耗尽：找到 %d/%d 个合格节点", len(winners), wfCfg.ExpectedServers)
+		}
+		s.resultManager.SetPhase("ping_completed", message, len(winners) > 0, len(winners), wfCfg.ExpectedServers)
 		return
 	}
 
@@ -168,6 +230,7 @@ func (s *Server) runSelectedSpeedTest(ctx context.Context, targetIPs []string) {
 	enhancedTester := tester.NewEnhanced(s.config.Test.Timeout)
 	enhancedTester.SetConfig(domain, filePath, float64(s.config.Test.DownloadTime))
 	expectedBandwidth := s.config.Test.Bandwidth
+	history := s.loadIPHistory(domain)
 
 	for i, ip := range targetIPs {
 		if ctx.Err() != nil {
@@ -192,8 +255,13 @@ func (s *Server) runSelectedSpeedTest(ctx context.Context, targetIPs []string) {
 		s.resultManager.UpsertResult(existing)
 
 		if existing.DataCenter == "" {
-			if dc, latency, err := enhancedTester.TestDataCenterOnly(ip, s.config.Test.UseTLS, s.config.Test.Timeout); err == nil {
+			if dc, latency, err := enhancedTester.TestDataCenterOnlyContext(ctx, ip, s.config.Test.UseTLS, s.config.Test.Timeout); err == nil {
 				existing.DataCenter = s.coloManager.GetFriendlyName(dc)
+				if dc != "" {
+					if historyErr := history.observe(ip, dc); historyErr != nil {
+						fmt.Printf("Unable to save colo IP history: %v\n", historyErr)
+					}
+				}
 				if existing.AvgLatencyMs == 0 && latency > 0 {
 					existing.AvgLatencyMs = latency
 					existing.Latency = fmt.Sprintf("%.2f", latency)

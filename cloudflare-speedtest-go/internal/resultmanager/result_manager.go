@@ -78,6 +78,8 @@ func (rm *ResultManager) UpsertResult(result *models.SpeedTestResult) {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 
+	copyResult := *result
+	result = &copyResult
 	if idx, exists := rm.ipIndex[result.IP]; exists && idx >= 0 && idx < len(rm.results) {
 		rm.results[idx] = result
 	} else {
@@ -88,6 +90,8 @@ func (rm *ResultManager) UpsertResult(result *models.SpeedTestResult) {
 }
 
 func (rm *ResultManager) appendResultLocked(result *models.SpeedTestResult) {
+	copyResult := *result
+	result = &copyResult
 	rm.results = append(rm.results, result)
 	rm.ipIndex[result.IP] = len(rm.results) - 1
 	rm.ipSet[result.IP] = true
@@ -466,8 +470,20 @@ func (rm *ResultManager) removeOldestResultLocked() {
 		return
 	}
 
-	oldestResult := rm.results[0]
-	rm.results = rm.results[1:]
+	// Continuous searches may scan far more than maxResults. Keep delivered
+	// nodes while evicting the oldest scan detail, including the new row if needed.
+	index := -1
+	for i, result := range rm.results {
+		if !isQualifiedStatus(result.Status) && result.Rank == 0 {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		index = 0
+	}
+	oldestResult := rm.results[index]
+	rm.results = append(rm.results[:index], rm.results[index+1:]...)
 	delete(rm.ipSet, oldestResult.IP)
 
 	// Rebuild ipIndex after shift

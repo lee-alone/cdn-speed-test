@@ -42,7 +42,7 @@
                     </select>
                 </div>
                 <div class="config-item">
-                    <label for="initialPingCount">初筛 IP 数量</label>
+                    <label for="initialPingCount" id="initialPingCountLabel">初筛 IP 数量</label>
                     <input type="number" id="initialPingCount" min="1" max="1000" value="100">
                 </div>
                 <div class="config-item">
@@ -52,14 +52,14 @@
             </div>
 
             <div class="config-footer">
-                <span class="quiet-note">先筛选低延迟 IP，再勾选节点进行下载测速</span>
+                <span class="quiet-note" id="workflowHint">先筛选低延迟 IP，再勾选节点进行下载测速</span>
                 <button type="button" id="toggleAdvanced" class="text-button" aria-expanded="false" aria-controls="advancedConfig">更多设置 ⌄</button>
             </div>
 
             <div id="advancedConfig" class="advanced-config" style="display: none;">
             <div class="config-grid config-grid-secondary">
                 <div class="config-item">
-                    <label for="longPingCandidates">长 Ping 候选数</label>
+                    <label for="longPingCandidates" id="longPingCandidatesLabel">长 Ping 候选数</label>
                     <input type="number" id="longPingCandidates" min="1" max="100" value="6">
                 </div>
                 <div class="config-item">
@@ -93,7 +93,7 @@
                         <input type="number" id="bandwidth" min="0.1" step="0.1" value="100">
                     </div>
                     <div class="config-item">
-                        <label for="expectedServers">期望服务数</label>
+                        <label for="expectedServers">指定机房目标 IP 数</label>
                         <input type="number" id="expectedServers" min="1" max="100" value="3">
                     </div>
                     <div class="config-item">

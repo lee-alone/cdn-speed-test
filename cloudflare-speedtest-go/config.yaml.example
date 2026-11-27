@@ -4,7 +4,7 @@
 
 # Test settings
 test:
-  # Number of servers to find
+  # Final IP target when specific datacenters are selected; ignored in all mode.
   expected_servers: 3
   
   # Use TLS for testing
@@ -28,13 +28,28 @@ test:
   # Ping method: icmp (default) or tcp (optional upgrade)
   ping_method: icmp
 
-  # Number of IPs to query in step 1 initial ping
+  # Initial sample size in all mode; logical round size in selected mode.
+  # Selected mode overlaps short ping batches of up to 10 with HTTP colo queries
+  # (at most 2 in flight, one start per 500ms), continuing with new addresses
+  # until expected_servers pass long ping or the source is exhausted/stopped.
+  # Selected mode draws at most 10 IPs at a time. Colo hits prioritize their
+  # source prefixes (initially 70%, up to 80%); 20%+ remains global exploration.
+  # Local IPv6 /64 probes alternate with source-wide probes; all need validation.
+  # HTTP-confirmed colo/IP landmarks are saved across restarts in
+  # cache/qualified-ips.json, including discoveries made in all mode.
+  # Keep up to 8 diverse representatives per colo/domain/TLS/address family,
+  # without age-based expiry. Selected mode revalidates matching landmarks;
+  # only current HTTP matches guide sampling, and long ping still qualifies IPs.
+  # Each landmark stores UTC timestamps: first_seen, last_checked (including
+  # failures), and verified (last successful HTTP colo confirmation).
+  # Revalidation refreshes colo/verified; a failed probe only updates last_checked
+  # and failure count, preserving the last known colo and confirmation time.
   initial_ping_count: 100
 
   # Probes per IP during step 1 initial ping
   initial_ping_probes: 3
 
-  # Number of fastest IPs to run long ping on in step 2
+  # Long ping candidate count in all mode; validation batch size in selected mode.
   long_ping_candidates: 6
 
   # Number of ping probes per candidate IP in step 2

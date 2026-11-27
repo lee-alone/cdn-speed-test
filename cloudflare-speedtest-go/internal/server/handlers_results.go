@@ -41,6 +41,15 @@ func (s *Server) exportResults(w http.ResponseWriter, r *http.Request) {
 	format := r.PathValue("format")
 	sortBy := s.getQueryParam(r, "sort", "speed")
 	ascending := s.getQueryParam(r, "order", "desc") == "asc"
+	manager := s.resultManager
+	if s.getQueryParam(r, "qualified", "false") == "true" {
+		qualified := manager.GetQualifiedResults()
+		manager = resultmanager.New(len(qualified) + 1)
+		for _, result := range qualified {
+			manager.UpsertResult(result)
+		}
+		manager.SetTotal(len(qualified))
+	}
 
 	var exportFormat resultmanager.ExportFormat
 	var contentType string
@@ -67,7 +76,7 @@ func (s *Server) exportResults(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s", filename))
 
-	if err := s.resultManager.Export(w, exportFormat, sortBy, ascending); err != nil {
+	if err := manager.Export(w, exportFormat, sortBy, ascending); err != nil {
 		s.writeError(w, http.StatusInternalServerError, "Failed to export results: "+err.Error())
 		return
 	}
@@ -81,6 +90,12 @@ func (s *Server) getStats(w http.ResponseWriter, r *http.Request) {
 
 // clearResults clears all results
 func (s *Server) clearResults(w http.ResponseWriter, r *http.Request) {
+	s.testMu.Lock()
+	defer s.testMu.Unlock()
+	if s.testing {
+		s.writeError(w, http.StatusConflict, "请先停止当前测试再清空结果")
+		return
+	}
 	s.resultManager.Clear()
 	s.writeJSON(w, http.StatusOK, map[string]string{"message": "results cleared"})
 }

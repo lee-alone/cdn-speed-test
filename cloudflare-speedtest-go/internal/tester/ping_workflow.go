@@ -21,20 +21,30 @@ type PingWorkflowConfig struct {
 	LongPingCount      int
 	LongPingInterval   time.Duration
 	DataCenterFilter   string
+	ExpectedServers    int
+	InitialPingCount   int
 }
 
 // PingWorkflowCallbacks provides decoupled hooks for progress and result updates
 type PingWorkflowCallbacks struct {
-	OnPhaseChange    func(phase, message string, current, total int)
-	OnResultUpdate   func(result *models.SpeedTestResult)
-	CheckDataCenter  func(ip string) (string, error)
-	FilterDataCenter func(dc string) bool
-	FriendlyDCName   func(dc string) string
+	OnPhaseChange          func(phase, message string, current, total int)
+	OnResultUpdate         func(result *models.SpeedTestResult)
+	CheckDataCenter        func(ip string) (string, error)
+	CheckDataCenterContext func(context.Context, string) (string, error)
+	FilterDataCenter       func(dc string) bool
+	FriendlyDCName         func(dc string) string
+	// Called concurrently by short ping, HTTP and validation stages in selected
+	// mode only. Implementations must be safe for concurrent use.
+	OnCandidateFeedback func(ip string, outcome CandidateFeedback)
 }
 
 // PingWorkflow orchestrates the three-step ping selection pipeline
 type PingWorkflow struct {
-	pingTester *PingTester
+	pingTester pingProbe
+}
+
+type pingProbe interface {
+	PingMultiple(context.Context, string, string, bool, int, time.Duration, time.Duration, func(PingStats)) PingStats
 }
 
 // NewPingWorkflow creates a new PingWorkflow
@@ -44,9 +54,19 @@ func NewPingWorkflow() *PingWorkflow {
 	}
 }
 
-// Run executes Step 1 (batch initial ping), optional datacenter filter,
-// Step 2 (long ping on fastest candidates), and Step 3 (stability ranking)
+// Run preserves fixed-sample selection in all mode. Selected mode searches
+// the supplied finite source using the same pipeline as RunSelected.
 func (pw *PingWorkflow) Run(ctx context.Context, ips []string, cfg PingWorkflowConfig, cb PingWorkflowCallbacks) []*models.SpeedTestResult {
+	if cfg.DataCenterFilter == "selected" {
+		next := 0
+		results, _ := pw.RunSelected(ctx, cfg, func(ctx context.Context, size int) ([]string, error) {
+			end := min(next+size, len(ips))
+			batch := ips[next:end]
+			next = end
+			return batch, nil
+		}, cb)
+		return results
+	}
 	if len(ips) == 0 {
 		return nil
 	}
@@ -97,17 +117,7 @@ func (pw *PingWorkflow) Run(ctx context.Context, ips []string, cfg PingWorkflowC
 	// Sort reachable IPs by initial latency/loss so best ones are checked first
 	SortPingResults(reachable)
 
-	// Optional datacenter pre-filter on reachable IPs when user selected specific datacenters
 	candidatesPool := reachable
-	if cfg.DataCenterFilter == "selected" && cb.CheckDataCenter != nil && cb.FilterDataCenter != nil {
-		if cb.OnPhaseChange != nil {
-			cb.OnPhaseChange("datacenter_filter", fmt.Sprintf("筛选指定数据中心 (%d 个可达IP)", len(reachable)), 0, len(reachable))
-		}
-		candidatesPool = pw.filterByDataCenter(ctx, reachable, workers, cb)
-		if ctx.Err() != nil || len(candidatesPool) == 0 {
-			return nil
-		}
-	}
 
 	// Select top N candidates for Step 2 long ping
 	if len(candidatesPool) > candidateLimit {
@@ -222,76 +232,6 @@ func (pw *PingWorkflow) runInitialPing(
 		}
 	}
 	return nonNil
-}
-
-func (pw *PingWorkflow) filterByDataCenter(
-	ctx context.Context,
-	reachable []*models.SpeedTestResult,
-	workers int,
-	cb PingWorkflowCallbacks,
-) []*models.SpeedTestResult {
-	// Cap datacenter HTTP checks to avoid triggering CF concurrent connection limits
-	httpWorkers := workers
-	if httpWorkers > 5 {
-		httpWorkers = 5
-	}
-
-	filtered := make([]*models.SpeedTestResult, len(reachable))
-	var completed int64
-	sem := make(chan struct{}, httpWorkers)
-	var wg sync.WaitGroup
-
-	for idx, item := range reachable {
-		if ctx.Err() != nil {
-			break
-		}
-
-		wg.Add(1)
-		go func(i int, res *models.SpeedTestResult) {
-			defer wg.Done()
-
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				return
-			}
-
-			dc, err := cb.CheckDataCenter(res.IP)
-			if err == nil && dc != "" {
-				if cb.FriendlyDCName != nil {
-					res.DataCenter = cb.FriendlyDCName(dc)
-				} else {
-					res.DataCenter = dc
-				}
-				if cb.FilterDataCenter(dc) {
-					filtered[i] = res
-				} else {
-					res.Status = "已过滤"
-				}
-			} else {
-				res.Status = "无效"
-			}
-
-			if cb.OnResultUpdate != nil {
-				cb.OnResultUpdate(res)
-			}
-			done := int(atomic.AddInt64(&completed, 1))
-			if cb.OnPhaseChange != nil {
-				cb.OnPhaseChange("datacenter_filter", fmt.Sprintf("筛选数据中心 (%d/%d)", done, len(reachable)), done, len(reachable))
-			}
-		}(idx, item)
-	}
-
-	wg.Wait()
-
-	out := make([]*models.SpeedTestResult, 0, len(reachable))
-	for _, r := range filtered {
-		if r != nil {
-			out = append(out, r)
-		}
-	}
-	return out
 }
 
 func (pw *PingWorkflow) runLongPing(

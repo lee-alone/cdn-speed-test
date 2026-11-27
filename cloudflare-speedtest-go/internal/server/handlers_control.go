@@ -18,6 +18,11 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "test already running")
 		return
 	}
+	if s.coloManager.GetFilterMode() == "selected" && len(s.coloManager.GetSelectedDataCenters()) == 0 {
+		s.testMu.Unlock()
+		s.writeError(w, http.StatusBadRequest, "请至少选择一个数据中心")
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.testing = true
 	s.testCancel = cancel
@@ -72,7 +77,7 @@ func (s *Server) startDownloadTest(w http.ResponseWriter, r *http.Request) {
 // stopTest stops the running test immediately via context cancellation
 func (s *Server) stopTest(w http.ResponseWriter, r *http.Request) {
 	s.testMu.Lock()
-	s.testing = false
+	// Keep the session busy until its workers have observed cancellation.
 	if s.testCancel != nil {
 		s.testCancel()
 		s.testCancel = nil

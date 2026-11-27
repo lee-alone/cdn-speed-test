@@ -13,6 +13,12 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 
 // updateConfig updates the configuration in memory
 func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
+	s.testMu.Lock()
+	defer s.testMu.Unlock()
+	if s.testing {
+		s.writeError(w, http.StatusConflict, "请先停止当前测试再修改配置")
+		return
+	}
 	var cfg yamlconfig.Config
 	if err := s.readJSON(r, &cfg); err != nil {
 		fmt.Printf("JSON binding error: %v\n", err)
@@ -91,6 +97,12 @@ func (s *Server) getDataCenters(w http.ResponseWriter, r *http.Request) {
 
 // setDataCenterFilter sets the data center filtering options
 func (s *Server) setDataCenterFilter(w http.ResponseWriter, r *http.Request) {
+	s.testMu.Lock()
+	defer s.testMu.Unlock()
+	if s.testing {
+		s.writeError(w, http.StatusConflict, "请先停止当前测试再修改机房筛选")
+		return
+	}
 	var request struct {
 		Mode     string   `json:"mode"`
 		Selected []string `json:"selected"`
@@ -103,6 +115,10 @@ func (s *Server) setDataCenterFilter(w http.ResponseWriter, r *http.Request) {
 
 	if request.Mode != "all" && request.Mode != "selected" {
 		s.writeError(w, http.StatusBadRequest, "Invalid mode. Must be 'all' or 'selected'")
+		return
+	}
+	if request.Mode == "selected" && len(request.Selected) == 0 {
+		s.writeError(w, http.StatusBadRequest, "请至少选择一个数据中心")
 		return
 	}
 

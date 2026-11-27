@@ -1,0 +1,272 @@
+package tester
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+)
+
+func TestIPSequenceUniqueAcrossRoundsAndOverlappingPrefixes(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, source string
+		count              int
+	}{
+		{"IPv4", "ipv4", "192.0.2.0/29\n192.0.2.0/30\n192.0.2.1\n192.0.2.0/29\n198.51.100.10/31\n203.0.113.5\n", 9},
+		{"IPv6", "ipv6", "2001:db8::/126\n2001:db8::1/128\n2001:db8::4/128\n", 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			name := "ips-v4.txt"
+			if tc.kind == "ipv6" {
+				name = "ips-v6.txt"
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(tc.source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			seq, err := NewIPReader(dir).OpenSequence(tc.kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := map[string]bool{}
+			for {
+				batch, err := seq.NextBatch(context.Background(), 2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(batch) == 0 {
+					break
+				}
+				for _, ip := range batch {
+					if seen[ip] {
+						t.Fatalf("repeated %s", ip)
+					}
+					seen[ip] = true
+				}
+			}
+			if len(seen) != tc.count {
+				t.Fatalf("got %d addresses, expected %d: %v", len(seen), tc.count, seen)
+			}
+		})
+	}
+}
+
+func testSequence(t *testing.T, kind, source string) *IPSequence {
+	t.Helper()
+	dir := t.TempDir()
+	name := "ips-v4.txt"
+	if kind == "ipv6" {
+		name = "ips-v6.txt"
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	seq, err := NewIPReader(dir).OpenSequence(kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seq
+}
+
+func TestIPSequenceHitBoostsSourceButKeepsExploration(t *testing.T) {
+	seq := testSequence(t, "ipv6", "2001:db8:1::/48\n2001:db8:2::/48\n2001:db8:3::/48\n")
+	ctx := context.Background()
+	initial, err := seq.NextBatch(ctx, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := netip.MustParsePrefix("2001:db8:1::/48")
+	local := netip.PrefixFrom(netip.MustParseAddr(initial[0]), 64).Masked()
+	seq.ReportFeedback(initial[0], CandidateMatch)
+	batch, err := seq.NextBatch(ctx, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := make(map[netip.Prefix]int)
+	nearby, wide := 0, 0
+	seen := make(map[string]bool)
+	for _, ip := range initial {
+		seen[ip] = true
+	}
+	for _, ip := range batch {
+		if seen[ip] {
+			t.Fatalf("repeated an already sampled address: %s", ip)
+		}
+		seen[ip] = true
+		addr := netip.MustParseAddr(ip)
+		counts[netip.PrefixFrom(addr, 48).Masked()]++
+		if local.Contains(addr) {
+			nearby++
+		} else if prefix.Contains(addr) {
+			wide++
+		}
+	}
+	if counts[prefix] != 24 || counts[netip.MustParsePrefix("2001:db8:2::/48")] != 3 || counts[netip.MustParsePrefix("2001:db8:3::/48")] != 3 {
+		t.Fatalf("hit did not preserve 70/30 preference/global opportunities: %v", counts)
+	}
+	if nearby < 1 || nearby > 8 || wide < 1 {
+		t.Fatalf("local sampling must be bounded and include wide probes: nearby %d, wide %d", nearby, wide)
+	}
+}
+
+func TestIPSequenceFailureDecaysPriorityAndResumesGlobal(t *testing.T) {
+	for _, outcome := range []CandidateFeedback{CandidateMismatch, CandidateUnavailable, CandidateValidationFailed} {
+		seq := testSequence(t, "ipv6", "2001:db8:1::/48\n2001:db8:2::/48\n2001:db8:3::/48\n")
+		seq.ReportFeedback("2001:db8:1::1", CandidateMatch)
+		for i := 0; i < 6; i++ {
+			seq.ReportFeedback("2001:db8:1::2", outcome)
+		}
+		batch, err := seq.NextBatch(context.Background(), 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts := make(map[netip.Prefix]int)
+		for _, ip := range batch {
+			counts[netip.PrefixFrom(netip.MustParseAddr(ip), 48).Masked()]++
+		}
+		for _, n := range counts {
+			if n != 10 {
+				t.Fatalf("failed prefix monopolized sampling: %v", counts)
+			}
+		}
+	}
+}
+
+func TestIPSequenceAdaptiveExhaustionRemainsUnique(t *testing.T) {
+	for _, tc := range []struct {
+		kind, source string
+		count        int
+	}{
+		{"ipv4", "192.0.2.0/29\n198.51.100.0/30\n", 8},
+		{"ipv6", "2001:db8::/124\n2001:db8:1::/125\n", 24},
+	} {
+		seq := testSequence(t, tc.kind, tc.source)
+		seen := make(map[string]bool)
+		for {
+			batch, err := seq.NextBatch(context.Background(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(batch) == 0 {
+				break
+			}
+			for _, ip := range batch {
+				if seen[ip] {
+					t.Fatalf("adaptive traversal repeated %s", ip)
+				}
+				seen[ip] = true
+				seq.ReportFeedback(ip, CandidateMatch)
+			}
+		}
+		if len(seen) != tc.count {
+			t.Fatalf("adaptive exhaustion lost addresses: %d, want %d", len(seen), tc.count)
+		}
+	}
+}
+
+func TestIPSequenceBalancesMultipleSuccessfulSources(t *testing.T) {
+	seq := testSequence(t, "ipv6", "2001:db8:1::/48\n2001:db8:2::/48\n2001:db8:3::/48\n")
+	seq.ReportFeedback("2001:db8:1::1", CandidateMatch)
+	seq.ReportFeedback("2001:db8:2::1", CandidateMatch)
+	batch, err := seq.NextBatch(context.Background(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := make(map[netip.Prefix]int)
+	for _, ip := range batch {
+		counts[netip.PrefixFrom(netip.MustParseAddr(ip), 48).Masked()]++
+	}
+	if counts[netip.MustParsePrefix("2001:db8:1::/48")] != 45 || counts[netip.MustParsePrefix("2001:db8:2::/48")] != 45 || counts[netip.MustParsePrefix("2001:db8:3::/48")] != 10 {
+		t.Fatalf("one successful source starved another: %v", counts)
+	}
+}
+
+func TestIPSequenceSeedsAreReverifiedWithoutPrematureBoost(t *testing.T) {
+	seq := testSequence(t, "ipv4", "192.0.2.0/29\n")
+	if count := seq.SeedCandidates([]string{"192.0.2.3", "192.0.2.3", "192.0.2.0", "192.0.2.7", "198.51.100.1", "bad"}); count != 1 {
+		t.Fatalf("counted invalid/duplicate historical seeds: %d", count)
+	}
+	if seq.ranges[0].priority != 0 {
+		t.Fatal("history promoted a prefix before HTTP verification")
+	}
+	first, err := seq.NextBatch(context.Background(), 1)
+	if err != nil || len(first) != 1 || first[0] != "192.0.2.3" {
+		t.Fatalf("historical address was not first: %v %v", first, err)
+	}
+	if count := seq.SeedCandidates([]string{first[0]}); count != 0 {
+		t.Fatal("counted an already tested address as a historical seed")
+	}
+	rest, err := seq.NextBatch(context.Background(), 20)
+	if err != nil || len(rest) != 5 {
+		t.Fatalf("history changed exhaustion: %v %v", rest, err)
+	}
+	for _, ip := range rest {
+		if ip == first[0] || ip == "192.0.2.0" || ip == "192.0.2.7" {
+			t.Fatalf("invalid/duplicate historical candidate: %s", ip)
+		}
+	}
+}
+
+func TestIPSequenceConcurrentFeedbackAndCancellation(t *testing.T) {
+	seq := testSequence(t, "ipv6", "2001:db8:1::/48\n2001:db8:2::/48\n")
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 500; i++ {
+			seq.ReportFeedback("2001:db8:1::1", CandidateMatch)
+			seq.ReportFeedback("2001:db8:1::2", CandidateUnavailable)
+		}
+	}()
+	seen := make(map[string]bool)
+	for i := 0; i < 50; i++ {
+		batch, err := seq.NextBatch(context.Background(), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ip := range batch {
+			if seen[ip] {
+				t.Fatalf("duplicate during concurrent adaptation: %s", ip)
+			}
+			seen[ip] = true
+		}
+	}
+	wg.Wait()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := seq.NextBatch(ctx, 10); !errors.Is(err, context.Canceled) {
+		t.Fatalf("adaptive sampler ignored cancellation: %v", err)
+	}
+}
+
+func TestIPSequenceLargeIPv6AndCancellation(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ips-v6.txt"), []byte("2001:db8:abcd::/48\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	seq, err := NewIPReader(dir).OpenSequence("ipv6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := seq.NextBatch(context.Background(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := netip.MustParsePrefix("2001:db8:abcd::/48")
+	seen := map[string]bool{}
+	for _, ip := range batch {
+		addr := netip.MustParseAddr(ip)
+		if !prefix.Contains(addr) || seen[ip] {
+			t.Fatalf("invalid generated IP %s", ip)
+		}
+		seen[ip] = true
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err = seq.NextBatch(ctx, 100); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+}
