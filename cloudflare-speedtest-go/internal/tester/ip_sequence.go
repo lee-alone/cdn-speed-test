@@ -1,16 +1,11 @@
 package tester
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"fmt"
 	"math/big"
 	"net/netip"
-	"os"
-	"path/filepath"
-	"sort"
-	"strings"
 	"sync"
 )
 
@@ -66,57 +61,12 @@ func newAddressRange(p netip.Prefix) (*addressRange, error) {
 }
 
 func (ir *IPReader) OpenSequence(ipType string) (*IPSequence, error) {
-	if ipType != "ipv4" && ipType != "ipv6" {
-		return nil, fmt.Errorf("invalid IP type: %s", ipType)
-	}
-	suffix := "v4"
-	if ipType == "ipv6" {
-		suffix = "v6"
-	}
-	f, err := os.Open(filepath.Join(ir.dataDir, "ips-"+suffix+".txt"))
+	prefixes, err := ir.ReadPrefixes(ipType)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	var prefixes []netip.Prefix
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(strings.SplitN(scanner.Text(), "#", 2)[0])
-		if line == "" {
-			continue
-		}
-		p, err := netip.ParsePrefix(line)
-		if err != nil {
-			addr, addrErr := netip.ParseAddr(line)
-			if addrErr != nil {
-				return nil, fmt.Errorf("invalid IP or CIDR %q", line)
-			}
-			p = netip.PrefixFrom(addr, addr.BitLen())
-		}
-		if p.Addr().Is4() != (ipType == "ipv4") {
-			return nil, fmt.Errorf("address family mismatch: %s", line)
-		}
-		prefixes = append(prefixes, p.Masked())
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	if len(prefixes) == 0 {
-		return nil, fmt.Errorf("no addresses in IP source")
-	}
-	sort.Slice(prefixes, func(i, j int) bool { return prefixes[i].Bits() < prefixes[j].Bits() })
 	seq := &IPSequence{seen: make(map[netip.Addr]bool)}
 	for _, p := range prefixes {
-		covered := false
-		for _, r := range seq.ranges {
-			if r.prefix.Contains(p.Addr()) {
-				covered = true
-				break
-			}
-		}
-		if covered {
-			continue
-		}
 		r, err := newAddressRange(p)
 		if err != nil {
 			return nil, err
@@ -124,6 +74,101 @@ func (ir *IPReader) OpenSequence(ipType string) (*IPSequence, error) {
 		seq.ranges = append(seq.ranges, r)
 	}
 	return seq, nil
+}
+
+// Shuffle randomizes the traversal order of source ranges.
+func (s *IPSequence) Shuffle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	shuffleRanges(s.ranges)
+	s.next = 0
+}
+
+// OrderRanges prioritizes preferred prefixes (preserving their order), shuffles
+// unclassified prefixes in the middle, and places deprioritized prefixes last.
+func (s *IPSequence) OrderRanges(preferred, deprioritized []netip.Prefix) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	prefOrder := make(map[netip.Prefix]int, len(preferred))
+	for i, p := range preferred {
+		p = p.Masked()
+		if _, exists := prefOrder[p]; !exists {
+			prefOrder[p] = i
+		}
+	}
+	depSet := make(map[netip.Prefix]bool, len(deprioritized))
+	for _, p := range deprioritized {
+		p = p.Masked()
+		if _, isPref := prefOrder[p]; !isPref {
+			depSet[p] = true
+		}
+	}
+
+	tier1 := make([]*addressRange, len(preferred))
+	var tier2 []*addressRange
+	var tier3 []*addressRange
+	for _, r := range s.ranges {
+		if idx, ok := prefOrder[r.prefix]; ok {
+			tier1[idx] = r
+		} else if depSet[r.prefix] {
+			tier3 = append(tier3, r)
+		} else {
+			tier2 = append(tier2, r)
+		}
+	}
+
+	shuffleRanges(tier2)
+	shuffleRanges(tier3)
+
+	ordered := make([]*addressRange, 0, len(s.ranges))
+	for _, r := range tier1 {
+		if r != nil {
+			ordered = append(ordered, r)
+		}
+	}
+	ordered = append(ordered, tier2...)
+	ordered = append(ordered, tier3...)
+	s.ranges = ordered
+	s.next = 0
+}
+
+func shuffleRanges(ranges []*addressRange) {
+	for i := len(ranges) - 1; i > 0; i-- {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		if err != nil {
+			continue
+		}
+		j := int(n.Int64())
+		ranges[i], ranges[j] = ranges[j], ranges[i]
+	}
+}
+
+// SamplePrefixIP picks a single usable random IP from p.
+func SamplePrefixIP(p netip.Prefix) (netip.Addr, error) {
+	p = p.Masked()
+	r, err := newAddressRange(p)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	for r.remaining.Sign() > 0 {
+		offset := new(big.Int).Set(r.offset)
+		r.offset.Add(r.offset, r.stride).Mod(r.offset, r.capacity)
+		r.remaining.Sub(r.remaining, big.NewInt(1))
+		value := new(big.Int).Add(r.base, offset)
+		buf := make([]byte, p.Addr().BitLen()/8)
+		value.FillBytes(buf)
+		addr, _ := netip.AddrFromSlice(buf)
+		if p.Addr().Is4() && p.Bits() <= 30 {
+			last := new(big.Int).Add(r.base, r.capacity)
+			last.Sub(last, big.NewInt(1))
+			if value.Cmp(r.base) == 0 || value.Cmp(last) == 0 {
+				continue
+			}
+		}
+		return addr, nil
+	}
+	return netip.Addr{}, fmt.Errorf("no usable address in prefix %s", p)
 }
 
 // NextBatch returns an empty batch only after the source is exhausted.
@@ -252,11 +297,37 @@ func (s *IPSequence) nextLocal(ctx context.Context, r *addressRange) (netip.Addr
 	return netip.Addr{}, false
 }
 
+// PrefixForIP returns the source prefix containing ip, if present.
+func (s *IPSequence) PrefixForIP(ip string) (netip.Prefix, bool) {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return netip.Prefix{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.ranges {
+		if r.prefix.Contains(addr) {
+			return r.prefix, true
+		}
+	}
+	return netip.Prefix{}, false
+}
+
 // SeedCandidates schedules historical successes for fresh verification. History
 // cannot introduce addresses outside the current source or boost an unverified
 // prefix. Only new HTTP feedback can promote that prefix. The returned count
 // excludes duplicates and historical addresses outside the current source.
 func (s *IPSequence) SeedCandidates(ips []string) int {
+	return s.seedIPs(ips, false)
+}
+
+// SeedManualCandidates schedules user-verified reference IPs for fresh verification,
+// including addresses outside the source range list when their IP family matches.
+func (s *IPSequence) SeedManualCandidates(ips []string) int {
+	return s.seedIPs(ips, true)
+}
+
+func (s *IPSequence) seedIPs(ips []string, allowOutsideSource bool) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	before := len(s.seeds)
@@ -269,22 +340,31 @@ func (s *IPSequence) SeedCandidates(ips []string) int {
 		if err != nil || s.seen[addr] || queued[addr] {
 			continue
 		}
+		if len(s.ranges) > 0 && addr.Is4() != s.ranges[0].prefix.Addr().Is4() {
+			continue
+		}
+		inRange := false
+		excluded := false
 		for _, r := range s.ranges {
 			if !r.prefix.Contains(addr) {
 				continue
 			}
+			inRange = true
 			if addr.Is4() && r.prefix.Bits() <= 30 {
 				value := new(big.Int).SetBytes(addr.AsSlice())
 				last := new(big.Int).Add(r.base, r.capacity)
 				last.Sub(last, big.NewInt(1))
 				if value.Cmp(r.base) == 0 || value.Cmp(last) == 0 {
-					break
+					excluded = true
 				}
 			}
-			s.seeds = append(s.seeds, addr)
-			queued[addr] = true
 			break
 		}
+		if excluded || (!inRange && !allowOutsideSource) {
+			continue
+		}
+		s.seeds = append(s.seeds, addr)
+		queued[addr] = true
 	}
 	return len(s.seeds) - before
 }

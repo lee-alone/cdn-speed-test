@@ -101,6 +101,78 @@ const API = {
         return response.json();
     },
 
+    async getPrefixCensus(ipType, useTLS) {
+        const params = new URLSearchParams();
+        if (ipType) params.set('ip_type', ipType);
+        if (typeof useTLS === 'boolean') params.set('use_tls', String(useTLS));
+        const response = await fetch(`/api/census?${params.toString()}`);
+        if (!response.ok) throw new Error('Failed to load prefix census');
+        return response.json();
+    },
+
+    async startPrefixCensus(mode = 'all') {
+        const response = await fetch('/api/census/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode })
+        });
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error || 'Failed to start prefix census');
+        }
+        return response.json();
+    },
+
+    async clearPrefixCensus() {
+        const response = await fetch('/api/census', { method: 'DELETE' });
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error || 'Failed to clear prefix census');
+        }
+        return response.json();
+    },
+
+    async getManualIPs(ipType = 'all', useTLS) {
+        const params = new URLSearchParams();
+        if (ipType) params.set('ip_type', ipType);
+        if (typeof useTLS === 'boolean') params.set('use_tls', String(useTLS));
+        const response = await fetch(`/api/manual-ips?${params.toString()}`);
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error || 'Failed to load manual reference IPs');
+        }
+        return response.json();
+    },
+
+    async verifyManualIPs(addresses, useTLS) {
+        const body = { addresses };
+        if (typeof useTLS === 'boolean') body.use_tls = useTLS;
+        const response = await fetch('/api/manual-ips/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error || 'Failed to verify IP addresses');
+        }
+        return response.json();
+    },
+
+    async deleteManualIP({ ip = '', prefix = '', ipType = '', useTLS } = {}) {
+        const params = new URLSearchParams();
+        if (ip) params.set('ip', ip);
+        if (prefix) params.set('prefix', prefix);
+        if (ipType) params.set('ip_type', ipType);
+        if (typeof useTLS === 'boolean') params.set('use_tls', String(useTLS));
+        const response = await fetch(`/api/manual-ips?${params.toString()}`, { method: 'DELETE' });
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error || 'Failed to delete manual reference IP');
+        }
+        return response.json();
+    },
+
     async getResults() {
         const response = await fetch('/api/results');
         if (!response.ok) throw new Error('Failed to fetch results');

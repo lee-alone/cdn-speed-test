@@ -270,3 +270,40 @@ func TestIPSequenceLargeIPv6AndCancellation(t *testing.T) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
 }
+
+func TestIPSequenceOrderRangesPrioritizesPreferredAndDeprioritizesOthers(t *testing.T) {
+	seq := testSequence(t, "ipv4", "192.0.2.0/24\n198.51.100.0/24\n203.0.113.0/24\n10.0.0.0/24\n")
+	preferred := []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+	deprioritized := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+
+	seq.OrderRanges(preferred, deprioritized)
+
+	batch, err := seq.NextBatch(context.Background(), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch) != 4 {
+		t.Fatalf("expected 4 IPs, got %d", len(batch))
+	}
+	if !preferred[0].Contains(netip.MustParseAddr(batch[0])) {
+		t.Fatalf("expected preferred prefix first, got %v", batch)
+	}
+	if !deprioritized[0].Contains(netip.MustParseAddr(batch[3])) {
+		t.Fatalf("expected deprioritized prefix last, got %v", batch)
+	}
+}
+
+func TestIPSequenceSeedManualCandidatesAllowsOutsideSourceMatchingFamily(t *testing.T) {
+	seq := testSequence(t, "ipv4", "192.0.2.0/29\n")
+	added := seq.SeedManualCandidates([]string{"198.51.100.5", "192.0.2.3", "2001:db8::1", "192.0.2.0", "198.51.100.5"})
+	if added != 2 {
+		t.Fatalf("expected 2 manual candidates (1 outside source + 1 inside), got %d", added)
+	}
+	batch, err := seq.NextBatch(context.Background(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch) != 2 || batch[0] != "198.51.100.5" || batch[1] != "192.0.2.3" {
+		t.Fatalf("unexpected seeded order: %v", batch)
+	}
+}

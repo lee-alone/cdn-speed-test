@@ -8,6 +8,8 @@ let testTimeoutId = null;
 let pollTimerId = null;
 let selectedIPs = new Set();
 let selectedSearchPending = false;
+let censusRunning = false;
+let censusMap = new Map();
 
 // Helpers
 function parseAndSortDatacenters(rawDatacenters) {
@@ -196,9 +198,34 @@ window.startDownloadTest = async function () {
     }
 };
 
+window.startSingleIPDownloadTest = async function (ip) {
+    if (isTesting || !ip) return;
+    selectedSearchPending = false;
+    setQualifiedOnly(false);
+    beginTestingUI(`准备对参考 IP ${ip} 进行下载测速...`);
+
+    try {
+        await API.startDownloadTest([ip]);
+        schedulePolling();
+    } catch (error) {
+        console.error('Error:', error);
+        UI.showAlert('启动下载测速失败: ' + error.message);
+        endTestingUI('下载测速启动失败', false);
+    }
+};
+
+function setCensusButtonsDisabled(disabled) {
+    UI.setButtonDisabled('censusStartBtn', disabled);
+    UI.setButtonDisabled('censusMissingBtn', disabled);
+    UI.setButtonDisabled('censusDeepBtn', disabled);
+    UI.setButtonDisabled('censusClearBtn', disabled);
+}
+
 function beginTestingUI(statusText, continuousSearch = false) {
     isTesting = true;
     UI.setButtonDisabled('startBtn', true);
+    UI.setButtonDisabled('manualVerifyBtn', true);
+    setCensusButtonsDisabled(true);
     UI.setButtonDisabled('stopBtn', false);
     updateDownloadButtonVisibility(false);
     UI.updateElementText('testStatus', statusText);
@@ -217,10 +244,13 @@ function beginTestingUI(statusText, continuousSearch = false) {
 
 function endTestingUI(statusText, pingCompleted) {
     isTesting = false;
+    censusRunning = false;
     if (testTimeoutId) { clearTimeout(testTimeoutId); testTimeoutId = null; }
     if (pollTimerId) { clearTimeout(pollTimerId); pollTimerId = null; }
 
     UI.setButtonDisabled('startBtn', false);
+    UI.setButtonDisabled('manualVerifyBtn', false);
+    setCensusButtonsDisabled(false);
     UI.setButtonDisabled('stopBtn', true);
     if (statusText) UI.updateElementText('testStatus', statusText);
     updateDownloadButtonVisibility(pingCompleted);
@@ -239,7 +269,11 @@ window.stopTest = async function () {
             selectedSearchPending = false;
             setQualifiedOnly(true);
         }
-        await fetchAndRenderResults();
+        if (censusRunning) {
+            await loadCensusSummary();
+        } else {
+            await fetchAndRenderResults();
+        }
         endTestingUI(status.phase_message || '已停止', Boolean(status.ping_completed));
     } catch (error) {
         console.error('Error:', error);
@@ -355,6 +389,43 @@ window.exportResults = async function () {
     }
 };
 
+window.startPrefixCensus = async function (mode = 'all') {
+    if (isTesting) return;
+    setCensusButtonsDisabled(true);
+    try {
+        const config = buildConfigFromUI();
+        const validateResult = await API.validateConfig(config);
+        if (!validateResult.valid) throw new Error(validateResult.error || '配置验证失败');
+        await API.updateConfig(config);
+        await API.saveConfig();
+        currentConfig = config;
+
+        censusRunning = true;
+        selectedSearchPending = false;
+        beginTestingUI('正在准备机房粗检...', true);
+        await API.startPrefixCensus(mode);
+        schedulePolling();
+    } catch (error) {
+        console.error('Census start error:', error);
+        UI.showAlert('启动机房粗检失败: ' + error.message);
+        endTestingUI('粗检启动失败', false);
+    }
+};
+
+window.clearPrefixCensus = async function () {
+    if (isTesting) return;
+    try {
+        const config = buildConfigFromUI();
+        await API.updateConfig(config);
+        currentConfig = config;
+        await API.clearPrefixCensus();
+        await loadCensusSummary();
+        UI.showToast('已清理当前网段粗检缓存');
+    } catch (error) {
+        UI.showAlert('清理粗检缓存失败: ' + error.message);
+    }
+};
+
 window.toggleDatacenterSelection = async function () {
     const mode = document.getElementById('datacenterMode').value;
     UI.updateElementText('initialPingCountLabel', mode === 'selected' ? '每轮读取 IP 数量' : '初筛 IP 数量');
@@ -460,11 +531,16 @@ function schedulePolling() {
 async function pollProgress() {
     try {
         const [status, stats] = await Promise.all([API.getStatus(), API.getStats()]);
+        const wasCensus = censusRunning || status.phase === 'prefix_census';
         if (!status.testing && selectedSearchPending) {
             selectedSearchPending = false;
             setQualifiedOnly(true);
         }
-        await fetchAndRenderResults();
+        if (wasCensus) {
+            await loadCensusSummary();
+        } else {
+            await fetchAndRenderResults();
+        }
 
         if (status.phase_total > 0) {
             UI.updateElementText('progress', `${status.phase_current}/${status.phase_total}`);
@@ -481,6 +557,9 @@ async function pollProgress() {
         if (status.testing) {
             schedulePolling();
         } else {
+            if (!wasCensus) {
+                await loadCensusSummary();
+            }
             endTestingUI(status.phase_message || '已完成', Boolean(status.ping_completed));
         }
     } catch (error) {
@@ -502,19 +581,74 @@ async function checkStatus() {
     }
 }
 
+function getCheckedDatacenters() {
+    return new Set(Array.from(document.querySelectorAll('input[name="datacenter"]:checked')).map(cb => cb.value));
+}
+
+function applyCheckedDatacenters(selectedSet) {
+    if (!selectedSet || selectedSet.size === 0) return;
+    selectedSet.forEach(code => {
+        const cb = document.querySelector(`input[name="datacenter"][value="${code}"]`);
+        if (cb) cb.checked = true;
+    });
+    window.updateSelectedCount();
+}
+
+async function loadCensusSummary() {
+    try {
+        const ipType = document.getElementById('ipType')?.value || 'ipv4';
+        const useTLS = Boolean(document.getElementById('useTLS')?.checked);
+        const data = await API.getPrefixCensus(ipType, useTLS);
+        const colos = data.colos || [];
+        censusMap = new Map(colos.map(item => [item.code, item]));
+
+        const summaryEl = document.getElementById('censusSummary');
+        const badgesEl = document.getElementById('censusBadges');
+        const missingBtn = document.getElementById('censusMissingBtn');
+        const missingCount = Math.max(0, (data.source_total || 0) - (data.cached_total || 0));
+        if (missingBtn) {
+            missingBtn.textContent = missingCount > 0 ? `补扫未分类 (${missingCount})` : '补扫未分类';
+        }
+        if (summaryEl) {
+            const manualHint = data.manual_total > 0 ? `，含 ${data.manual_total} 条单IP/部分参考` : '';
+            if (data.cached_total > 0) {
+                const nestedHint = data.nested_total > 0 ? `（含 ${data.nested_total} 个嵌套多机房网段）` : '';
+                summaryEl.textContent = `当前 ${ipType.toUpperCase()}（${useTLS ? 'TLS' : 'HTTP'}）已分类 ${data.cached_total}/${data.source_total || data.cached_total} 个网段${nestedHint}${manualHint}，共发现 ${colos.length} 个机房：`;
+            } else if (data.manual_total > 0) {
+                summaryEl.textContent = `当前 ${ipType.toUpperCase()}（${useTLS ? 'TLS' : 'HTTP'}）尚未进行网段粗检；已收录 ${data.manual_total} 条手动验证的新机房参考：`;
+            } else {
+                summaryEl.textContent = `尚未对当前 ${ipType.toUpperCase()}（${useTLS ? 'TLS' : 'HTTP'}）进行机房粗检；每次抽检会累加记录嵌套机房`;
+            }
+        }
+        if (badgesEl) {
+            badgesEl.innerHTML = colos.slice(0, 12).map(item => {
+                const lat = item.min_latency_ms > 0 ? ` ${Math.round(item.min_latency_ms)}ms` : '';
+                const nested = item.nested_count > 0 ? ` (嵌套${item.nested_count})` : '';
+                const partial = item.partial_count > 0 ? ` (部分参考${item.partial_count})` : '';
+                const countText = item.count > 0 ? `${item.count}段` : `参考${item.manual_count}IP`;
+                return `<span class="census-badge"><strong>${UI.escapeHTML(item.code)}</strong> ${countText}${UI.escapeHTML(nested)}${UI.escapeHTML(partial)}${UI.escapeHTML(lat)}</span>`;
+            }).join('');
+        }
+
+        if (datacenters.length > 0) {
+            const checked = getCheckedDatacenters();
+            UI.renderDatacenterList('datacenterList', datacenters, window.updateSelectedCount, censusMap);
+            applyCheckedDatacenters(checked);
+        }
+    } catch (error) {
+        console.error('Load census summary error:', error);
+    }
+}
+
 async function loadDatacenters() {
     try {
         const data = await API.getDatacenters();
         datacenters = parseAndSortDatacenters(data.datacenters || []);
-        UI.renderDatacenterList('datacenterList', datacenters, window.updateSelectedCount);
+        UI.renderDatacenterList('datacenterList', datacenters, window.updateSelectedCount, censusMap);
         document.getElementById('datacenterMode').value = data.filter_mode || 'all';
         window.toggleDatacenterSelection();
         if (data.selected) {
-            data.selected.forEach(code => {
-                const cb = document.querySelector(`input[name="datacenter"][value="${code}"]`);
-                if (cb) cb.checked = true;
-            });
-            window.updateSelectedCount();
+            applyCheckedDatacenters(new Set(data.selected));
         }
     } catch (error) { console.error(error); }
 }
@@ -541,6 +675,10 @@ window.addEventListener('load', async () => {
 
         UI.renderURLs('urlsContainer', currentConfig.download?.urls || {});
         await loadDatacenters();
+        await loadCensusSummary();
+        if (typeof window.loadManualRecords === 'function') {
+            await window.loadManualRecords();
+        }
         await fetchAndRenderResults();
 
         const status = await checkStatus();
@@ -549,9 +687,10 @@ window.addEventListener('load', async () => {
                 UI.updateElementText('testStatus', status.phase_message);
             }
             if (status.testing) {
+                censusRunning = status.phase === 'prefix_census';
                 selectedSearchPending = ['datacenter_search', 'long_ping'].includes(status.phase)
                     && document.getElementById('datacenterMode').value === 'selected';
-                beginTestingUI(status.phase_message || '测试进行中...', selectedSearchPending);
+                beginTestingUI(status.phase_message || '测试进行中...', selectedSearchPending || censusRunning);
                 schedulePolling();
             } else {
                 if (document.getElementById('datacenterMode').value === 'selected'
@@ -564,6 +703,14 @@ window.addEventListener('load', async () => {
         }
 
         document.getElementById('datacenterMode').addEventListener('change', window.toggleDatacenterSelection);
+        document.getElementById('ipType').addEventListener('change', () => {
+            loadCensusSummary();
+            window.loadManualRecords?.();
+        });
+        document.getElementById('useTLS').addEventListener('change', () => {
+            loadCensusSummary();
+            window.loadManualRecords?.();
+        });
         document.getElementById('toggleAdvanced').addEventListener('click', window.toggleAdvancedConfig);
         document.getElementById('resultSort').addEventListener('change', window.refreshResults);
         document.getElementById('resultOrder').addEventListener('change', window.refreshResults);

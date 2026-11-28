@@ -110,6 +110,19 @@
                         <span>选择数据中心</span>
                         <span class="selection-count">已选 <strong id="selectedCount">0</strong> 个</span>
                     </div>
+                    <div class="census-bar">
+                        <div class="census-info">
+                            <span id="censusSummary" class="quiet-note">尚未进行机房粗检；每个网段仅抽检 1 个随机 IP 以定位非 LAX 机房</span>
+                            <div id="censusBadges" class="census-badges"></div>
+                        </div>
+                        <div class="census-actions">
+                            <button type="button" id="censusStartBtn" class="btn-ghost compact" onclick="startPrefixCensus('all')">机房粗检分类</button>
+                            <button type="button" id="censusMissingBtn" class="btn-ghost compact" onclick="startPrefixCensus('missing')">补扫未分类</button>
+                            <button type="button" id="censusDeepBtn" class="btn-ghost compact" onclick="startPrefixCensus('deep')">深挖嵌套(×3)</button>
+                            <button type="button" id="censusClearBtn" class="btn-ghost compact" onclick="clearPrefixCensus()">清空缓存</button>
+                            <button type="button" class="btn-ghost compact" onclick="focusManualVerify()">验证已知IP</button>
+                        </div>
+                    </div>
                     <div id="datacenterList" class="datacenter-list">
                         <div class="loading-state">加载中...</div>
                     </div>
@@ -141,6 +154,37 @@
             <div class="metric-summary"><span>最优平均延迟</span><strong id="bestLatency">- ms</strong></div>
             <div class="metric-summary"><span>平均下载速度</span><strong id="avgSpeed">- Mbps</strong></div>
             <div class="metric-summary"><span>峰值下载速度</span><strong id="peakSpeed">- Mbps</strong></div>
+        </section>
+
+        <section class="workspace-card manual-verify-panel" aria-labelledby="manualVerifyTitle">
+            <div class="section-heading manual-verify-heading">
+                <div>
+                    <h2 id="manualVerifyTitle">已知机房 IP 验证</h2>
+                    <p class="quiet-note">输入找到的已知机房 IP（支持多个，换行或逗号分隔）并验证；与本机结果一致不改动，新机房将收录为单 IP/部分参考。</p>
+                </div>
+                <button type="button" id="manualRecordsToggle" class="btn-ghost compact" aria-expanded="false" aria-controls="manualRecordsPanel" onclick="toggleManualRecords()">参考记录 (<span id="manualRecordsCount">0</span>)</button>
+            </div>
+            <div class="manual-verify-form">
+                <textarea id="manualIPInput" rows="2" placeholder="输入 IPv4 或 IPv6 地址，例如：104.18.32.99 或 2606:4700:1::1234（多个地址可换行、空格或逗号分隔）" aria-label="已知机房 IP 地址输入"></textarea>
+                <div class="manual-verify-actions">
+                    <button type="button" id="manualVerifyBtn" class="btn-primary" onclick="verifyManualIPs()">验证</button>
+                    <button type="button" id="manualClearInputBtn" class="btn-ghost compact" onclick="clearManualVerifyInput()">清空</button>
+                </div>
+            </div>
+            <div id="manualVerifyResults" class="manual-verify-results" style="display: none;"></div>
+            <div id="manualRecordsPanel" class="manual-records-panel" style="display: none;">
+                <div class="manual-records-toolbar">
+                    <span class="quiet-note">已收录的新机房参考（仅代表单 IP 或部分网段，指定机房优选时会自动优先验证）</span>
+                    <div class="manual-records-controls">
+                        <label class="toggle-field">
+                            <input type="checkbox" id="manualFilterByIPType" checked onchange="loadManualRecords()">
+                            <span>仅看当前 IP 类型</span>
+                        </label>
+                        <button type="button" class="btn-ghost compact" onclick="clearManualRecords()">清空当前参考</button>
+                    </div>
+                </div>
+                <div id="manualRecordsContainer"></div>
+            </div>
         </section>
 
         <section class="workspace-card results-panel">
@@ -184,6 +228,7 @@
     <div id="copyToast" class="copy-toast" role="status" aria-live="polite"></div>
     <script src="api.js"></script>
     <script src="ui.js"></script>
+    <script src="manual_verify.js"></script>
     <script src="app.js"></script>
 </body>
 

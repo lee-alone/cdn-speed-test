@@ -138,7 +138,7 @@ const UI = {
         return 'status-error';
     },
 
-    renderDatacenterList(containerId, datacenters, onSelectChange) {
+    renderDatacenterList(containerId, datacenters, onSelectChange, censusMap = new Map()) {
         const container = document.getElementById(containerId);
         if (!container) return;
 
@@ -147,13 +147,35 @@ const UI = {
             return;
         }
 
+        const sorted = [...datacenters].sort((a, b) => {
+            const infoA = censusMap.get(a.code);
+            const infoB = censusMap.get(b.code);
+            const ca = (infoA?.count || 0) + (infoA?.manual_count || 0);
+            const cb = (infoB?.count || 0) + (infoB?.manual_count || 0);
+            if (ca !== cb) return cb - ca;
+            return a.code.localeCompare(b.code);
+        });
+
         let html = '<div>';
-        datacenters.forEach(dc => {
+        sorted.forEach(dc => {
+            const info = censusMap.get(dc.code);
+            let badge = '';
+            if (info) {
+                const latPart = info.min_latency_ms > 0 ? ` · ${Math.round(info.min_latency_ms)}ms` : '';
+                if (info.count > 0) {
+                    const nestedPart = info.nested_count > 0 ? ` · 含${info.nested_count}嵌套` : '';
+                    const partialPart = info.partial_count > 0 ? ` · 含${info.partial_count}参考` : '';
+                    const manualPart = info.manual_count > 0 && info.partial_count === 0 ? ` · 参考${info.manual_count}IP` : '';
+                    badge = `<span class="datacenter-badge">${info.count}段${nestedPart}${partialPart}${manualPart}${latPart}</span>`;
+                } else if (info.manual_count > 0) {
+                    badge = `<span class="datacenter-badge">参考${info.manual_count}IP${latPart}</span>`;
+                }
+            }
             html += `
                 <label>
                     <input type="checkbox" name="datacenter" value="${this.escapeHTML(dc.code)}">
                     <div>
-                        <div>${this.escapeHTML(dc.code)}</div>
+                        <div>${this.escapeHTML(dc.code)}${badge}</div>
                         <div>${this.escapeHTML(dc.location)}</div>
                     </div>
                 </label>

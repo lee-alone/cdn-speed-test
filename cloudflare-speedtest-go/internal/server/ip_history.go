@@ -65,6 +65,22 @@ func openIPHistory(dataDir, domain string, tls bool) (*ipHistory, error) {
 	return &ipHistory{dataDir: dataDir, domain: domain, useTLS: tls, records: records, dirty: migrate, writable: err == nil}, err
 }
 
+func (h *ipHistory) find(ip string) (string, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return "", false
+	}
+	normIP := addr.String()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, r := range h.records {
+		if r.IP == normIP && r.Domain == h.domain && r.UseTLS == h.useTLS && r.DataCenter != "" {
+			return r.DataCenter, true
+		}
+	}
+	return "", false
+}
+
 func (h *ipHistory) candidates(ipType string, matches func(string) bool) []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()

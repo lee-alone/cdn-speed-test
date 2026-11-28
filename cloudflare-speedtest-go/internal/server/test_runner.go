@@ -98,16 +98,34 @@ func (s *Server) runPingWorkflow(ctx context.Context) {
 	enhancedTester := tester.NewEnhanced(s.config.Test.Timeout)
 	enhancedTester.SetConfig(domain, filePath, float64(s.config.Test.DownloadTime))
 	history := s.loadIPHistory(domain)
+	prefixCache, prefixErr := openPrefixCache(s.dataDir, domain, s.config.Test.IPType, s.config.Test.UseTLS)
+	if prefixErr != nil {
+		fmt.Printf("Unable to read prefix colo cache; existing file will be preserved: %v\n", prefixErr)
+	}
 	defer func() {
 		if historyErr := history.flush(); historyErr != nil {
 			fmt.Printf("Unable to save colo IP history: %v\n", historyErr)
 		}
+		if flushErr := prefixCache.flush(); flushErr != nil {
+			fmt.Printf("Unable to save prefix colo cache: %v\n", flushErr)
+		}
 	}()
+	var prefixObservations atomic.Int64
 	checkDataCenter := func(requestCtx context.Context, ip string) (string, error) {
-		dc, _, queryErr := enhancedTester.TestDataCenterOnlyContext(requestCtx, ip, s.config.Test.UseTLS, s.config.Test.Timeout)
+		dc, latency, queryErr := enhancedTester.TestDataCenterOnlyContext(requestCtx, ip, s.config.Test.UseTLS, s.config.Test.Timeout)
 		if queryErr == nil && dc != "" {
 			if historyErr := history.observe(ip, dc); historyErr != nil {
 				fmt.Printf("Unable to save colo IP history: %v\n", historyErr)
+			}
+			prefix := historyNeighborhood(ip, true)
+			if sequence != nil {
+				if srcPrefix, ok := sequence.PrefixForIP(ip); ok {
+					prefix = srcPrefix
+				}
+			}
+			prefixCache.observe(prefix, ip, dc, latency)
+			if prefixObservations.Add(1)%20 == 0 {
+				_ = prefixCache.flush()
 			}
 		} else if !selected && requestCtx.Err() == nil {
 			history.failed(ip)
@@ -160,12 +178,28 @@ func (s *Server) runPingWorkflow(ctx context.Context) {
 	}
 	var winners []*models.SpeedTestResult
 	if selected {
+		preferred, deprioritized := prefixCache.partitionPrefixes(s.coloManager.FilterByDataCenter)
+		sequence.OrderRanges(preferred, deprioritized)
+
 		historical := history.candidates(s.config.Test.IPType, s.coloManager.FilterByDataCenter)
-		historyCount := sequence.SeedCandidates(historical)
+		censusSamples := prefixCache.matchingSampleIPs(s.coloManager.FilterByDataCenter, 64)
+		combinedSeeds := mergeUniqueStrings(historical, censusSamples)
+		seedCount := sequence.SeedCandidates(combinedSeeds)
+		if manualStore, manualErr := openManualIPStore(s.dataDir); manualErr == nil {
+			manualSamples := manualStore.matchingIPs(domain, s.config.Test.IPType, s.config.Test.UseTLS, s.coloManager.FilterByDataCenter)
+			seedCount += sequence.SeedManualCandidates(manualSamples)
+		}
 		phaseChange := callbacks.OnPhaseChange
 		callbacks.OnPhaseChange = func(phase, message string, current, total int) {
-			if historyCount > 0 && phase == "datacenter_search" {
-				message = fmt.Sprintf("已载入 %d 个历史代表地址；%s", historyCount, message)
+			if phase == "datacenter_search" && (seedCount > 0 || len(preferred) > 0) {
+				var hints []string
+				if len(preferred) > 0 {
+					hints = append(hints, fmt.Sprintf("匹配 %d 个粗检网段", len(preferred)))
+				}
+				if seedCount > 0 {
+					hints = append(hints, fmt.Sprintf("载入 %d 个确认地址", seedCount))
+				}
+				message = fmt.Sprintf("已%s；%s", strings.Join(hints, "、"), message)
 			}
 			phaseChange(phase, message, current, total)
 		}
@@ -302,4 +336,19 @@ func (s *Server) runSelectedSpeedTest(ctx context.Context, targetIPs []string) {
 
 	s.resultManager.UpdateCurrentTest("", "")
 	s.resultManager.SetPhase("completed", fmt.Sprintf("下载测速已完成（共测试 %d 个节点）", len(targetIPs)), true, len(targetIPs), len(targetIPs))
+}
+
+func mergeUniqueStrings(groups ...[]string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, group := range groups {
+		for _, item := range group {
+			if item == "" || seen[item] {
+				continue
+			}
+			seen[item] = true
+			out = append(out, item)
+		}
+	}
+	return out
 }

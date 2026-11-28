@@ -38,6 +38,7 @@ type Server struct {
 	configPath    string
 	staticFS      embed.FS
 	templates     *template.Template
+	probeColoFunc func(ctx context.Context, ip string, useTLS bool, timeoutSec int) (string, float64, error)
 }
 
 // New creates a new server instance
@@ -117,6 +118,12 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("POST /api/config/validate", s.validateConfig)
 	s.mux.HandleFunc("GET /api/datacenters", s.getDataCenters)
 	s.mux.HandleFunc("POST /api/datacenters/filter", s.setDataCenterFilter)
+	s.mux.HandleFunc("GET /api/census", s.getPrefixCensus)
+	s.mux.HandleFunc("POST /api/census/start", s.startPrefixCensus)
+	s.mux.HandleFunc("DELETE /api/census", s.clearPrefixCensus)
+	s.mux.HandleFunc("GET /api/manual-ips", s.getManualIPs)
+	s.mux.HandleFunc("POST /api/manual-ips/verify", s.verifyManualIPs)
+	s.mux.HandleFunc("DELETE /api/manual-ips", s.deleteManualIP)
 	s.mux.HandleFunc("GET /api/results", s.getResults)
 	s.mux.HandleFunc("GET /api/results/sorted", s.getSortedResults)
 	s.mux.HandleFunc("GET /api/results/qualified", s.getQualifiedResults)
@@ -141,6 +148,7 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("GET /styles.css", s.staticFileHandler)
 	s.mux.HandleFunc("GET /api.js", s.staticFileHandler)
 	s.mux.HandleFunc("GET /ui.js", s.staticFileHandler)
+	s.mux.HandleFunc("GET /manual_verify.js", s.staticFileHandler)
 	s.mux.HandleFunc("GET /app.js", s.staticFileHandler)
 }
 
