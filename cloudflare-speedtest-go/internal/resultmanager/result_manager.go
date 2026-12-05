@@ -46,29 +46,6 @@ func New(maxResults int) *ResultManager {
 	}
 }
 
-// AddResult adds a new test result with duplicate IP detection
-func (rm *ResultManager) AddResult(result *models.SpeedTestResult) error {
-	if result == nil {
-		return fmt.Errorf("result cannot be nil")
-	}
-
-	rm.mu.Lock()
-	defer rm.mu.Unlock()
-
-	if rm.ipSet[result.IP] {
-		return fmt.Errorf("duplicate IP: %s already exists", result.IP)
-	}
-
-	rm.appendResultLocked(result)
-	rm.recomputeStatsLocked()
-	return nil
-}
-
-// AddResultAllowDuplicate adds or updates a result by IP (kept for backward compatibility)
-func (rm *ResultManager) AddResultAllowDuplicate(result *models.SpeedTestResult) {
-	rm.UpsertResult(result)
-}
-
 // UpsertResult inserts a new IP result or updates an existing IP entry in-place
 func (rm *ResultManager) UpsertResult(result *models.SpeedTestResult) {
 	if result == nil {
@@ -434,19 +411,6 @@ func (rm *ResultManager) Export(writer io.Writer, format ExportFormat, sortBy st
 	}
 }
 
-// GetMemoryUsage returns current memory usage information
-func (rm *ResultManager) GetMemoryUsage() map[string]interface{} {
-	rm.mu.RLock()
-	defer rm.mu.RUnlock()
-
-	return map[string]interface{}{
-		"current_results": len(rm.results),
-		"max_results":     rm.maxResults,
-		"memory_usage":    fmt.Sprintf("%.1f%%", float64(len(rm.results))/float64(rm.maxResults)*100),
-		"unique_ips":      len(rm.ipSet),
-	}
-}
-
 func (rm *ResultManager) recomputeStatsLocked() {
 	completed := 0
 	qualified := 0
@@ -493,23 +457,10 @@ func (rm *ResultManager) removeOldestResultLocked() {
 	}
 }
 
-// HasIP checks if an IP already exists in results
-func (rm *ResultManager) HasIP(ip string) bool {
-	rm.mu.RLock()
-	defer rm.mu.RUnlock()
-
-	return rm.ipSet[ip]
-}
-
 // GetResultCount returns the current number of results
 func (rm *ResultManager) GetResultCount() int {
 	rm.mu.RLock()
 	defer rm.mu.RUnlock()
 
 	return len(rm.results)
-}
-
-// GetQualifiedCount returns the number of qualified results
-func (rm *ResultManager) GetQualifiedCount() int {
-	return len(rm.GetQualifiedResults())
 }

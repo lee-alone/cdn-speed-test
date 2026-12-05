@@ -91,68 +91,6 @@ func NewSlidingWindow(maxSize int, windowSize time.Duration) *SlidingWindow {
 	}
 }
 
-// RecordCounter increments a counter metric
-func (m *Metrics) RecordCounter(name string, value float64, tags map[string]string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	metric, exists := m.metrics[name]
-	if !exists {
-		metric = &Metric{
-			Name: name,
-			Type: MetricTypeCounter,
-			Tags: tags,
-		}
-		m.metrics[name] = metric
-	}
-
-	metric.Value += value
-	metric.Count++
-	metric.LastUpdated = time.Now()
-}
-
-// RecordGauge sets a gauge metric value
-func (m *Metrics) RecordGauge(name string, value float64, tags map[string]string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	metric, exists := m.metrics[name]
-	if !exists {
-		metric = &Metric{
-			Name: name,
-			Type: MetricTypeGauge,
-			Tags: tags,
-		}
-		m.metrics[name] = metric
-	}
-
-	metric.Value = value
-	metric.Count++
-	metric.LastUpdated = time.Now()
-}
-
-// RecordTimer records a timing metric
-func (m *Metrics) RecordTimer(name string, duration time.Duration, tags map[string]string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	metric, exists := m.metrics[name]
-	if !exists {
-		metric = &Metric{
-			Name: name,
-			Type: MetricTypeTimer,
-			Tags: tags,
-		}
-		m.metrics[name] = metric
-	}
-
-	// Calculate running average
-	totalValue := metric.Value * float64(metric.Count)
-	metric.Count++
-	metric.Value = (totalValue + duration.Seconds()) / float64(metric.Count)
-	metric.LastUpdated = time.Now()
-}
-
 // RecordSpeedSample records a speed measurement sample
 func (m *Metrics) RecordSpeedSample(speed float64, bytes int64, duration float64) {
 	m.mu.Lock()
@@ -231,25 +169,6 @@ func (m *Metrics) RecordTestComplete(successful bool) {
 	// Update test duration
 	m.performanceStats.TestDuration = time.Since(m.startTime).Seconds()
 	m.performanceStats.LastUpdated = time.Now()
-}
-
-// GetMetric returns a specific metric
-func (m *Metrics) GetMetric(name string) *Metric {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	if metric, exists := m.metrics[name]; exists {
-		// Return a copy to avoid race conditions
-		return &Metric{
-			Name:        metric.Name,
-			Type:        metric.Type,
-			Value:       metric.Value,
-			Count:       metric.Count,
-			LastUpdated: metric.LastUpdated,
-			Tags:        metric.Tags,
-		}
-	}
-	return nil
 }
 
 // GetAllMetrics returns all metrics
@@ -393,53 +312,4 @@ func (sw *SlidingWindow) GetRecentSamples(count int) []SpeedSample {
 	result := make([]SpeedSample, len(sw.samples)-start)
 	copy(result, sw.samples[start:])
 	return result
-}
-
-// GetSampleCount returns the number of samples in the window
-func (sw *SlidingWindow) GetSampleCount() int {
-	sw.mu.RLock()
-	defer sw.mu.RUnlock()
-	return len(sw.samples)
-}
-
-// GetWindowStats returns statistics about the sliding window
-func (sw *SlidingWindow) GetWindowStats() map[string]interface{} {
-	sw.mu.RLock()
-	defer sw.mu.RUnlock()
-
-	if len(sw.samples) == 0 {
-		return map[string]interface{}{
-			"sample_count":        0,
-			"window_size_seconds": sw.windowSize.Seconds(),
-			"max_size":            sw.maxSize,
-		}
-	}
-
-	minSpeed := sw.samples[0].Speed
-	maxSpeed := sw.samples[0].Speed
-	totalSpeed := 0.0
-
-	for _, sample := range sw.samples {
-		if sample.Speed < minSpeed {
-			minSpeed = sample.Speed
-		}
-		if sample.Speed > maxSpeed {
-			maxSpeed = sample.Speed
-		}
-		totalSpeed += sample.Speed
-	}
-
-	avgSpeed := totalSpeed / float64(len(sw.samples))
-
-	return map[string]interface{}{
-		"sample_count":        len(sw.samples),
-		"window_size_seconds": sw.windowSize.Seconds(),
-		"max_size":            sw.maxSize,
-		"min_speed":           minSpeed,
-		"max_speed":           maxSpeed,
-		"avg_speed":           avgSpeed,
-		"smoothed_speed":      sw.GetSmoothedSpeed(),
-		"oldest_sample":       sw.samples[0].Timestamp,
-		"newest_sample":       sw.samples[len(sw.samples)-1].Timestamp,
-	}
 }

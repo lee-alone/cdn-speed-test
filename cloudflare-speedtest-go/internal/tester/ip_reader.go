@@ -83,27 +83,25 @@ func (ir *IPReader) ReadIPs(ipType string, batchSize int) ([]string, error) {
 	// Clear previous generation history for fresh start
 	ir.ipGen.ClearGenerated()
 
-	// Randomly select subnets and generate IPs
-	selectedIndices := make(map[int]bool)
+	// Shuffle subnet indices so each subnet is tried at most once without
+	// relying on random collisions to make progress.
+	order := make([]int, len(subnets))
+	for i := range order {
+		order[i] = i
+	}
+	for i := len(order) - 1; i > 0; i-- {
+		j, randErr := ir.generateSecureRandomInt(i + 1)
+		if randErr != nil {
+			j = i
+		}
+		order[i], order[j] = order[j], order[i]
+	}
+
 	var ips []string
-	maxAttempts := batchSize * 3 // Allow more attempts to find unique IPs
-
-	for len(ips) < batchSize && len(selectedIndices) < len(subnets) && maxAttempts > 0 {
-		maxAttempts--
-
-		// Generate cryptographically secure random index
-		idx, err := ir.generateSecureRandomInt(len(subnets))
-		if err != nil {
-			// Fallback to simple selection if crypto random fails
-			idx = len(selectedIndices) % len(subnets)
+	for _, idx := range order {
+		if len(ips) >= batchSize {
+			break
 		}
-
-		// Skip if already selected
-		if selectedIndices[idx] {
-			continue
-		}
-
-		selectedIndices[idx] = true
 		subnet := subnets[idx]
 
 		// Generate a random IP from the CIDR subnet
@@ -200,14 +198,4 @@ func (ir *IPReader) ReadPrefixes(ipType string) ([]netip.Prefix, error) {
 		}
 	}
 	return deduped, nil
-}
-
-// GetGeneratorStats returns statistics about IP generation
-func (ir *IPReader) GetGeneratorStats() map[string]*generator.SubnetStats {
-	return ir.ipGen.GetSubnetStats()
-}
-
-// GetGeneratedCount returns the total number of generated IPs
-func (ir *IPReader) GetGeneratedCount() int {
-	return ir.ipGen.GetGeneratedCount()
 }

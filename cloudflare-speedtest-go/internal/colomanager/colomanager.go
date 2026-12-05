@@ -152,95 +152,6 @@ func sortColosByCode(colos []ColoInfo) {
 	}
 }
 
-// extractCodeAbbr extracts the abbreviation from code string (deprecated, kept for compatibility)
-func extractCodeAbbr(code string) string {
-	// Remove parentheses and extra info
-	if idx := strings.Index(code, "("); idx != -1 {
-		code = code[:idx]
-	}
-	return strings.TrimSpace(code)
-}
-
-// inferRegion infers the region from location name
-func inferRegion(location string) string {
-	location = strings.ToLower(location)
-
-	// North America
-	if strings.Contains(location, "united states") || strings.Contains(location, "canada") ||
-		strings.Contains(location, "mexico") || strings.Contains(location, "usa") {
-		return "North America"
-	}
-
-	// Europe
-	if strings.Contains(location, "united kingdom") || strings.Contains(location, "germany") ||
-		strings.Contains(location, "france") || strings.Contains(location, "netherlands") ||
-		strings.Contains(location, "spain") || strings.Contains(location, "italy") ||
-		strings.Contains(location, "poland") || strings.Contains(location, "sweden") ||
-		strings.Contains(location, "finland") || strings.Contains(location, "norway") ||
-		strings.Contains(location, "denmark") || strings.Contains(location, "belgium") ||
-		strings.Contains(location, "switzerland") || strings.Contains(location, "austria") ||
-		strings.Contains(location, "czech") || strings.Contains(location, "portugal") ||
-		strings.Contains(location, "ireland") || strings.Contains(location, "romania") ||
-		strings.Contains(location, "bulgaria") || strings.Contains(location, "greece") ||
-		strings.Contains(location, "turkey") || strings.Contains(location, "russia") {
-		return "Europe"
-	}
-
-	// Asia Pacific
-	if strings.Contains(location, "china") || strings.Contains(location, "japan") ||
-		strings.Contains(location, "korea") || strings.Contains(location, "singapore") ||
-		strings.Contains(location, "hong kong") || strings.Contains(location, "taiwan") ||
-		strings.Contains(location, "thailand") || strings.Contains(location, "malaysia") ||
-		strings.Contains(location, "indonesia") || strings.Contains(location, "philippines") ||
-		strings.Contains(location, "vietnam") || strings.Contains(location, "india") ||
-		strings.Contains(location, "australia") || strings.Contains(location, "new zealand") {
-		return "Asia Pacific"
-	}
-
-	// South America
-	if strings.Contains(location, "brazil") || strings.Contains(location, "argentina") ||
-		strings.Contains(location, "chile") || strings.Contains(location, "colombia") ||
-		strings.Contains(location, "peru") || strings.Contains(location, "ecuador") {
-		return "South America"
-	}
-
-	// Africa
-	if strings.Contains(location, "south africa") || strings.Contains(location, "egypt") ||
-		strings.Contains(location, "kenya") || strings.Contains(location, "nigeria") ||
-		strings.Contains(location, "morocco") {
-		return "Africa"
-	}
-
-	// Middle East
-	if strings.Contains(location, "israel") || strings.Contains(location, "uae") ||
-		strings.Contains(location, "saudi arabia") || strings.Contains(location, "qatar") ||
-		strings.Contains(location, "bahrain") || strings.Contains(location, "kuwait") {
-		return "Middle East"
-	}
-
-	return "Other"
-}
-
-// GetLocation returns the location for a given code
-func (dcm *DataCenterManager) GetLocation(code string) string {
-	dcm.mu.RLock()
-	defer dcm.mu.RUnlock()
-
-	if colo, exists := dcm.colos[code]; exists {
-		return colo.Location
-	}
-	return ""
-}
-
-// GetDataCenter returns the data center info for a given code
-func (dcm *DataCenterManager) GetDataCenter(code string) (ColoInfo, bool) {
-	dcm.mu.RLock()
-	defer dcm.mu.RUnlock()
-
-	colo, exists := dcm.colos[code]
-	return colo, exists
-}
-
 // GetColos returns all data centers
 func (dcm *DataCenterManager) GetColos() []ColoInfo {
 	dcm.mu.RLock()
@@ -249,26 +160,6 @@ func (dcm *DataCenterManager) GetColos() []ColoInfo {
 	colos := make([]ColoInfo, len(dcm.list))
 	copy(colos, dcm.list)
 	return colos
-}
-
-// GetCodes returns all data center codes
-func (dcm *DataCenterManager) GetCodes() []string {
-	dcm.mu.RLock()
-	defer dcm.mu.RUnlock()
-
-	codes := make([]string, 0, len(dcm.colos))
-	for code := range dcm.colos {
-		codes = append(codes, code)
-	}
-	return codes
-}
-
-// ColoCount returns the number of data centers
-func (dcm *DataCenterManager) ColoCount() int {
-	dcm.mu.RLock()
-	defer dcm.mu.RUnlock()
-
-	return len(dcm.colos)
 }
 
 // HasColos checks if data centers are loaded
@@ -344,32 +235,6 @@ func (dcm *DataCenterManager) FilterByDataCenter(ipDataCenter string) bool {
 // GetAvailableDataCenters returns a list of available data centers for selection
 func (dcm *DataCenterManager) GetAvailableDataCenters() []ColoInfo {
 	return dcm.GetColos()
-}
-
-// GetDataCentersByRegion returns data centers grouped by region
-func (dcm *DataCenterManager) GetDataCentersByRegion() map[string][]ColoInfo {
-	dcm.mu.RLock()
-	defer dcm.mu.RUnlock()
-
-	regions := make(map[string][]ColoInfo)
-
-	for _, colo := range dcm.list {
-		region := colo.Region
-		if region == "" {
-			region = "Other"
-		}
-		regions[region] = append(regions[region], colo)
-	}
-
-	return regions
-}
-
-// InvalidateCache forces a reload of data center information on next access
-func (dcm *DataCenterManager) InvalidateCache() {
-	dcm.mu.Lock()
-	defer dcm.mu.Unlock()
-
-	dcm.cacheValid = false
 }
 
 // GetFriendlyName returns a friendly display name for a data center code

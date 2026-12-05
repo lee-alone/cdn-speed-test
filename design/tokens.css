@@ -1,0 +1,189 @@
+/*
+ * Cloudflare IP 优选测速 — 设计 token（单一来源）
+ *
+ * 主界面 (web/src/styles/tokens.css) 与 Python 报告 (ipdelay_test) 共用本文件。
+ * 修改颜色、字体、间距、圆角、阴影时只改这里，两处界面同步生效。
+ *
+ * 暗色同时由系统设置 (prefers-color-scheme) 与手动切换 (data-theme) 决定，
+ * 手动切换优先；报告页没有切换按钮，跟随系统或打印设置。
+ *
+ * 文本色对比度要求（WCAG 2 AA）：正文与界面文字 >= 4.5:1，数据标记 >= 3:1。
+ */
+
+:root {
+    color-scheme: light;
+
+    /* 表面 */
+    --canvas: #eef3f5;
+    --surface: #ffffff;
+    --surface-sunken: #f4f8f9;
+    --surface-raised: #ffffff;
+    --line: #dfe7ec;
+    --line-strong: #c3d2d9;
+    --overlay: rgba(20, 34, 49, .42);
+
+    /* 文字 */
+    --ink: #142231;
+    --ink-2: #5d6b79;
+    --ink-3: #616f7c;
+
+    /* 品牌主色（青绿） */
+    --accent: #0b7a75;
+    --accent-strong: #075955;
+    --accent-soft: #e3f3f0;
+    --on-accent: #ffffff;
+    --focus-ring: rgba(11, 122, 117, .28);
+
+    /* 数据标记：同色相、高色度一档，用于延迟/速度条（对比度 >= 3:1） */
+    --mark: #0a8f88;
+    --mark-track: #d7ecea;
+
+    /* 状态：固定语义，始终与文字标签同时出现 */
+    --good: #1f8a4c;
+    --good-soft: #e2f2e8;
+    --on-good-soft: #1f6b33;
+    --info: #2f7fa8;
+    --info-soft: #e1eff5;
+    --on-info-soft: #286278;
+    --warn: #b7791f;
+    --warn-soft: #faefd8;
+    --on-warn-soft: #8a5e16;
+    --danger: #c2413b;
+    --danger-soft: #f8e4e4;
+    --on-danger-soft: #9d3b3b;
+    --neutral-soft: #eef2f4;
+    --on-neutral-soft: #5d6b79;
+
+    /* 字体 */
+    --font-sans: "IBM Plex Sans Variable", "IBM Plex Sans", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+
+    /* 字号（1rem = 16px） */
+    --text-xs: .75rem;
+    --text-sm: .8125rem;
+    --text-base: .875rem;
+    --text-md: 1rem;
+    --text-lg: 1.25rem;
+    --text-xl: 1.625rem;
+    --text-2xl: 2.125rem;
+
+    /* 间距 */
+    --space-1: .25rem;
+    --space-2: .5rem;
+    --space-3: .75rem;
+    --space-4: 1rem;
+    --space-5: 1.25rem;
+    --space-6: 1.5rem;
+    --space-8: 2rem;
+    --space-10: 2.5rem;
+
+    /* 按钮尺寸：常规 40px、紧凑 32px；同组按钮等宽，间距统一 8px */
+    --btn-h: 40px;
+    --btn-h-sm: 32px;
+    --btn-pad-x: 16px;
+    --btn-pad-x-sm: 12px;
+    --btn-gap: 8px;
+
+    /* 圆角 */
+    --radius-sm: 6px;
+    --radius-md: 9px;
+    --radius-lg: 14px;
+    --radius-xl: 18px;
+    --radius-pill: 999px;
+
+    /* 阴影 */
+    --shadow-card: 0 1px 2px rgba(26, 48, 62, .06), 0 8px 24px rgba(26, 48, 62, .06);
+    --shadow-pop: 0 12px 40px rgba(20, 34, 49, .18);
+
+    /* 动效 */
+    --ease: cubic-bezier(.2, .7, .3, 1);
+    --duration: 160ms;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+        color-scheme: dark;
+
+        --canvas: #0c1216;
+        --surface: #141c21;
+        --surface-sunken: #10171c;
+        --surface-raised: #1a242b;
+        --line: #26333b;
+        --line-strong: #38474f;
+        --overlay: rgba(4, 8, 11, .64);
+
+        --ink: #e6edf1;
+        --ink-2: #9fb0bc;
+        --ink-3: #7b8b97;
+
+        --accent: #2aa39b;
+        --accent-strong: #3fb8b0;
+        --accent-soft: #14302f;
+        --on-accent: #0c1216;
+        --focus-ring: rgba(42, 163, 155, .36);
+
+        --mark: #2aa39b;
+        --mark-track: #1d3a3a;
+
+        --good: #56c27f;
+        --good-soft: #173524;
+        --on-good-soft: #7fd6a0;
+        --info: #6fb6d6;
+        --info-soft: #14303b;
+        --on-info-soft: #8fc7e0;
+        --warn: #e0b04e;
+        --warn-soft: #3a2d12;
+        --on-warn-soft: #f0c674;
+        --danger: #ee8f8f;
+        --danger-soft: #3d1c1c;
+        --on-danger-soft: #f2a3a3;
+        --neutral-soft: #1e2a31;
+        --on-neutral-soft: #9fb0bc;
+
+        --shadow-card: 0 1px 2px rgba(0, 0, 0, .32), 0 8px 24px rgba(0, 0, 0, .28);
+        --shadow-pop: 0 12px 40px rgba(0, 0, 0, .56);
+    }
+}
+
+:root[data-theme="dark"] {
+    color-scheme: dark;
+
+    --canvas: #0c1216;
+    --surface: #141c21;
+    --surface-sunken: #10171c;
+    --surface-raised: #1a242b;
+    --line: #26333b;
+    --line-strong: #38474f;
+    --overlay: rgba(4, 8, 11, .64);
+
+    --ink: #e6edf1;
+    --ink-2: #9fb0bc;
+    --ink-3: #7b8b97;
+
+    --accent: #2aa39b;
+    --accent-strong: #3fb8b0;
+    --accent-soft: #14302f;
+    --on-accent: #0c1216;
+    --focus-ring: rgba(42, 163, 155, .36);
+
+    --mark: #2aa39b;
+    --mark-track: #1d3a3a;
+
+    --good: #56c27f;
+    --good-soft: #173524;
+    --on-good-soft: #7fd6a0;
+    --info: #6fb6d6;
+    --info-soft: #14303b;
+    --on-info-soft: #8fc7e0;
+    --warn: #e0b04e;
+    --warn-soft: #3a2d12;
+    --on-warn-soft: #f0c674;
+    --danger: #ee8f8f;
+    --danger-soft: #3d1c1c;
+    --on-danger-soft: #f2a3a3;
+    --neutral-soft: #1e2a31;
+    --on-neutral-soft: #9fb0bc;
+
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, .32), 0 8px 24px rgba(0, 0, 0, .28);
+    --shadow-pop: 0 12px 40px rgba(0, 0, 0, .56);
+}

@@ -55,7 +55,11 @@ func TestSelectedSearchRefillsAfterMismatchAndFailedLongPing(t *testing.T) {
 	updates := make(map[string]models.SpeedTestResult)
 	checks := make(map[string]int)
 	var mu sync.Mutex
-	winners, err := wf.RunSelected(ctx, selectedConfig(), sliceSource([]string{"other", "bad-long", "good-a", "good-b"}), PingWorkflowCallbacks{
+	// A single datacenter worker keeps the matched queue ordered so bad-long is
+	// validated before the search can reach its winner target.
+	cfg := selectedConfig()
+	cfg.ConcurrentWorkers = 1
+	winners, err := wf.RunSelected(ctx, cfg, sliceSource([]string{"other", "bad-long", "good-a", "good-b"}), PingWorkflowCallbacks{
 		CheckDataCenter: func(ip string) (string, error) {
 			mu.Lock()
 			checks[ip]++

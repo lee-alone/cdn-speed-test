@@ -1,1 +1,0 @@
-speed.cloudflare.com/__down?bytes=100000000

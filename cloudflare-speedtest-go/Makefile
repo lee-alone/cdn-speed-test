@@ -1,8 +1,16 @@
-.PHONY: build run clean test
+.PHONY: build run clean test web web-install
 
-# Build the application
+# Build the application (embeds whatever is currently in static/)
 build:
-	go build -o bin/cloudflare-speedtest ./cmd
+	go build -o bin/cloudflare-speedtest .
+
+# Install frontend dependencies
+web-install:
+	cd ../web && npm install
+
+# Build the frontend into static/ (not committed; required before `make build`)
+web:
+	cd ../web && npm run build
 
 # Run the application
 run: build
@@ -30,8 +38,8 @@ deps:
 	go mod download
 	go mod tidy
 
-# Build for multiple platforms
+# Build for multiple platforms (run `make web` first to embed the frontend)
 build-all:
-	GOOS=windows GOARCH=amd64 go build -o bin/cloudflare-speedtest-windows-amd64.exe ./cmd
-	GOOS=darwin GOARCH=amd64 go build -o bin/cloudflare-speedtest-darwin-amd64 ./cmd
-	GOOS=linux GOARCH=amd64 go build -o bin/cloudflare-speedtest-linux-amd64 ./cmd
+	GOOS=windows GOARCH=amd64 go build -o bin/cloudflare-speedtest-windows-amd64.exe .
+	GOOS=darwin GOARCH=amd64 go build -o bin/cloudflare-speedtest-darwin-amd64 .
+	GOOS=linux GOARCH=amd64 go build -o bin/cloudflare-speedtest-linux-amd64 .

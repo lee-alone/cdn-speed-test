@@ -100,22 +100,6 @@ func (d *Downloader) SetRetryPolicy(maxRetries int, retryDelay time.Duration) {
 	d.retryDelay = retryDelay
 }
 
-// GetProgressChannel returns the progress channel
-func (d *Downloader) GetProgressChannel() <-chan ProgressInfo {
-	return d.progressChan
-}
-
-// Download downloads a file with enhanced features
-func (d *Downloader) Download(url, filePath string) error {
-	fileInfo := FileInfo{
-		Name: filepath.Base(filePath),
-		URL:  url,
-	}
-
-	result := d.DownloadWithProgress(fileInfo, filePath)
-	return result.Error
-}
-
 // DownloadWithProgress downloads a file safely via a temporary file so existing files are preserved on failure
 func (d *Downloader) DownloadWithProgress(fileInfo FileInfo, outputPath string) *DownloadResult {
 	hadExisting := FileExists(outputPath)
@@ -358,70 +342,6 @@ func (d *Downloader) verifyFileIntegrity(filePath string, fileInfo FileInfo) (bo
 	return calculatedChecksum == fileInfo.Checksum, nil
 }
 
-// checkCache checks if a file exists in cache and is valid
-func (d *Downloader) checkCache(fileInfo FileInfo) (bool, error) {
-	if d.cacheDir == "" {
-		return false, fmt.Errorf("cache directory not set")
-	}
-
-	cachedPath := filepath.Join(d.cacheDir, fileInfo.Name)
-
-	// Check if cached file exists
-	stat, err := os.Stat(cachedPath)
-	if err != nil {
-		return false, err
-	}
-
-	// Check size if provided
-	if fileInfo.Size > 0 && stat.Size() != fileInfo.Size {
-		return false, fmt.Errorf("cached file size mismatch")
-	}
-
-	// Verify checksum if provided
-	if fileInfo.Checksum != "" {
-		verified, err := d.verifyFileIntegrity(cachedPath, fileInfo)
-		if err != nil || !verified {
-			return false, fmt.Errorf("cached file verification failed")
-		}
-	}
-
-	return true, nil
-}
-
-// cacheFile copies a file to cache directory (deprecated - no longer used)
-// Kept for backward compatibility but not called in new flow
-func (d *Downloader) cacheFile(fileInfo FileInfo, sourcePath string) error {
-	if d.cacheDir == "" {
-		return nil // No cache directory set
-	}
-
-	cachedPath := filepath.Join(d.cacheDir, fileInfo.Name)
-	return d.copyFile(sourcePath, cachedPath)
-}
-
-// copyFile copies a file from source to destination
-func (d *Downloader) copyFile(src, dst string) error {
-	sourceFile, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer sourceFile.Close()
-
-	// Create destination directory if needed
-	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
-		return err
-	}
-
-	destFile, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	defer destFile.Close()
-
-	_, err = io.Copy(destFile, sourceFile)
-	return err
-}
-
 // sendProgress sends progress information to the channel
 func (d *Downloader) sendProgress(progress ProgressInfo) {
 	select {
@@ -432,16 +352,6 @@ func (d *Downloader) sendProgress(progress ProgressInfo) {
 }
 
 // DownloadFiles downloads multiple files with progress tracking
-func (d *Downloader) DownloadFiles(files []FileInfo, outputDir string) error {
-	results := d.DownloadFilesDetailed(files, outputDir)
-	for _, r := range results {
-		if !r.Success && r.Error != nil {
-			return r.Error
-		}
-	}
-	return nil
-}
-
 // DownloadFilesDetailed downloads all files concurrently and returns per-file results,
 // preserving any existing file when its download fails
 func (d *Downloader) DownloadFilesDetailed(files []FileInfo, outputDir string) []*DownloadResult {
@@ -486,28 +396,6 @@ func (pr *progressReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// GetDefaultFiles returns the default files to download
-func GetDefaultFiles() []FileInfo {
-	return []FileInfo{
-		{
-			Name: "ips-v4.txt",
-			URL:  "https://www.baipiao.eu.org/cloudflare/ips-v4",
-		},
-		{
-			Name: "ips-v6.txt",
-			URL:  "https://www.baipiao.eu.org/cloudflare/ips-v6",
-		},
-		{
-			Name: "colo.txt",
-			URL:  "https://www.baipiao.eu.org/cloudflare/colo",
-		},
-		{
-			Name: "url.txt",
-			URL:  "https://www.baipiao.eu.org/cloudflare/url",
-		},
-	}
-}
-
 // GetFilesFromConfig returns files to download from configuration
 func GetFilesFromConfig(urls map[string]string) []FileInfo {
 	var files []FileInfo
@@ -526,17 +414,3 @@ func FileExists(filepath string) bool {
 	return err == nil
 }
 
-// GetMissingFiles returns list of missing files
-func GetMissingFiles(outputDir string) []FileInfo {
-	allFiles := GetDefaultFiles()
-	var missing []FileInfo
-
-	for _, file := range allFiles {
-		filePath := filepath.Join(outputDir, file.Name)
-		if !FileExists(filePath) {
-			missing = append(missing, file)
-		}
-	}
-
-	return missing
-}

@@ -43,13 +43,6 @@ func New() *IPGenerator {
 	}
 }
 
-// SetMaxRetries sets the maximum number of retries for generating unique IPs
-func (ig *IPGenerator) SetMaxRetries(retries int) {
-	ig.mu.Lock()
-	defer ig.mu.Unlock()
-	ig.maxRetries = retries
-}
-
 // GenerateIP generates a random IP from a subnet with enhanced features
 func (ig *IPGenerator) GenerateIP(subnet string, ipType string) *GenerationResult {
 	ig.mu.Lock()
@@ -322,38 +315,6 @@ func (ig *IPGenerator) calculateSubnetCapacity(subnet string) int {
 	return 0
 }
 
-// GetSubnetStats returns statistics for all subnets
-func (ig *IPGenerator) GetSubnetStats() map[string]*SubnetStats {
-	ig.mu.RLock()
-	defer ig.mu.RUnlock()
-
-	result := make(map[string]*SubnetStats)
-	for subnet, stats := range ig.subnetStats {
-		result[subnet] = &SubnetStats{
-			TotalGenerated: stats.TotalGenerated,
-			MaxCapacity:    stats.MaxCapacity,
-			LastGenerated:  stats.LastGenerated,
-			Exhausted:      stats.Exhausted,
-		}
-	}
-
-	return result
-}
-
-// GetGeneratedCount returns the total number of generated IPs
-func (ig *IPGenerator) GetGeneratedCount() int {
-	ig.mu.RLock()
-	defer ig.mu.RUnlock()
-	return len(ig.generatedIPs)
-}
-
-// HasIP checks if an IP has been generated before
-func (ig *IPGenerator) HasIP(ip string) bool {
-	ig.mu.RLock()
-	defer ig.mu.RUnlock()
-	return ig.generatedIPs[ip]
-}
-
 // ClearGenerated clears all generated IP records
 func (ig *IPGenerator) ClearGenerated() {
 	ig.mu.Lock()
@@ -361,16 +322,6 @@ func (ig *IPGenerator) ClearGenerated() {
 
 	ig.generatedIPs = make(map[string]bool)
 	ig.subnetStats = make(map[string]*SubnetStats)
-}
-
-// ResetSubnet resets the exhausted status of a subnet
-func (ig *IPGenerator) ResetSubnet(subnet string) {
-	ig.mu.Lock()
-	defer ig.mu.Unlock()
-
-	if stats, exists := ig.subnetStats[subnet]; exists {
-		stats.Exhausted = false
-	}
 }
 
 // ipToInt converts an IPv4 address to a 32-bit integer

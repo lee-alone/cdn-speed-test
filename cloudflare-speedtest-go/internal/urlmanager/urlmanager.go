@@ -57,22 +57,6 @@ func (um *URLManager) GetURLs() []string {
 	return urls
 }
 
-// GetRandomURL returns a random URL from the list
-func (um *URLManager) GetRandomURL() (string, error) {
-	if len(um.urls) == 0 {
-		return "", fmt.Errorf("no URLs available")
-	}
-
-	// For now, return the first URL
-	// TODO: Implement random selection
-	return um.urls[0], nil
-}
-
-// URLCount returns the number of loaded URLs
-func (um *URLManager) URLCount() int {
-	return len(um.urls)
-}
-
 // HasURLs checks if URLs are loaded
 func (um *URLManager) HasURLs() bool {
 	return len(um.urls) > 0

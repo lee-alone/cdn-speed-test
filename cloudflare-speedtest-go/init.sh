@@ -39,6 +39,22 @@ else
 fi
 echo ""
 
+# Build the frontend (embedded into the Go binary)
+echo "🎨 Building the web UI..."
+if ! command -v node &> /dev/null; then
+    echo "❌ Node.js is not installed. Please install Node.js 20 or higher."
+    exit 1
+fi
+echo "✅ Node version: $(node --version)"
+make web
+if [ $? -eq 0 ]; then
+    echo "✅ Web UI built into static/"
+else
+    echo "❌ Failed to build the web UI"
+    exit 1
+fi
+echo ""
+
 # Build the project
 echo "🔨 Building the project..."
 make build

@@ -1,3 +1,4 @@
 /CF优选IP-UTF8.bat
-/__pycache__
+__pycache__/
 .vscode
+ipdelay_test/reports/

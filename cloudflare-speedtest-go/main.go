@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 )
 
-//go:embed static
+// static 是前端构建产物目录（由 web/ 下的 `npm run build` 或 `make web` 生成）。
+// 使用 all: 前缀以便目录里只有占位文件时也能编译；未构建前端时启动会提示先构建。
+//go:embed all:static
 var staticFS embed.FS
 
 func main() {

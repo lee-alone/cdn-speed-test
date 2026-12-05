@@ -76,14 +76,6 @@ func (ir *IPReader) OpenSequence(ipType string) (*IPSequence, error) {
 	return seq, nil
 }
 
-// Shuffle randomizes the traversal order of source ranges.
-func (s *IPSequence) Shuffle() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	shuffleRanges(s.ranges)
-	s.next = 0
-}
-
 // OrderRanges prioritizes preferred prefixes (preserving their order), shuffles
 // unclassified prefixes in the middle, and places deprioritized prefixes last.
 func (s *IPSequence) OrderRanges(preferred, deprioritized []netip.Prefix) {

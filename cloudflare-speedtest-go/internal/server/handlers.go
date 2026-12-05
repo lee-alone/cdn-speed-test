@@ -28,9 +28,3 @@ func (s *Server) getQueryParam(r *http.Request, key, defaultValue string) string
 	}
 	return defaultValue
 }
-
-// indexHandler serves the main HTML page
-func (s *Server) indexHandler(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	s.templates.ExecuteTemplate(w, "index.html", nil)
-}
