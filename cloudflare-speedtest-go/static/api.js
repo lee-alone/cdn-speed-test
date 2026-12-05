@@ -110,6 +110,26 @@ const API = {
         return response.json();
     },
 
+    buildPrefixCensusExportURL(colo, ipType, useTLS, format = 'json', download = false) {
+        const params = new URLSearchParams();
+        params.set('colo', colo);
+        if (ipType) params.set('ip_type', ipType);
+        if (typeof useTLS === 'boolean') params.set('use_tls', String(useTLS));
+        if (format) params.set('format', format);
+        if (download) params.set('download', '1');
+        return `/api/census/export?${params.toString()}`;
+    },
+
+    async exportPrefixCensusByColo(colo, ipType, useTLS) {
+        const url = this.buildPrefixCensusExportURL(colo, ipType, useTLS, 'json', false);
+        const response = await fetch(url);
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error || 'Failed to export colo records');
+        }
+        return response.json();
+    },
+
     async startPrefixCensus(mode = 'all') {
         const response = await fetch('/api/census/start', {
             method: 'POST',

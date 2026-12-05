@@ -29,6 +29,7 @@ type ManualIPRecord struct {
 	UseTLS        bool      `json:"tls"`
 	IPType        string    `json:"ip_type"`
 	SourcePrefix  string    `json:"source_prefix,omitempty"`
+	LocalPrefix   string    `json:"local_prefix,omitempty"`
 	InSource      bool      `json:"in_source"`
 	PartialScope  bool      `json:"partial_scope"`
 	ExistingColos []string  `json:"existing_colos,omitempty"`
@@ -102,15 +103,17 @@ func compactManualIPRecords(records []ManualIPRecord) ([]ManualIPRecord, bool) {
 		unique = append(unique, norm)
 	}
 
-	// Keep at most one representative IP (lowest latency, then latest) per (domain, tls, ip_type, source_prefix, colo).
+	// Keep at most one representative IP (lowest latency, then latest) per (domain, tls, ip_type, bucket_prefix, colo).
+	// For IPv6, bucket_prefix is /64 (first 4 segments) so distinct sub-ranges within the same /48 are preserved.
 	byBucket := make(map[manualBucketKey]int, len(unique))
 	kept := make([]ManualIPRecord, 0, len(unique))
 	for _, r := range unique {
-		if r.SourcePrefix == "" {
+		bucket := r.manualBucket()
+		if bucket == "" {
 			kept = append(kept, r)
 			continue
 		}
-		bkey := manualBucketKey{r.Domain, r.IPType, r.SourcePrefix, r.Colo, r.UseTLS}
+		bkey := manualBucketKey{r.Domain, r.IPType, bucket, r.Colo, r.UseTLS}
 		if idx, exists := byBucket[bkey]; exists {
 			cur := kept[idx]
 			if isBetterManualCandidate(r, cur) || (r.MinLatencyMs == cur.MinLatencyMs && r.VerifiedAt.After(cur.VerifiedAt)) {
@@ -136,6 +139,28 @@ func isBetterManualCandidate(candidate, existing ManualIPRecord) bool {
 		return true
 	}
 	return candidate.MinLatencyMs < existing.MinLatencyMs
+}
+
+func deriveManualLocalPrefix(addr netip.Addr, sourcePrefix, rawLocal string) string {
+	if rawLocal != "" {
+		if p, err := netip.ParsePrefix(rawLocal); err == nil {
+			return p.Masked().String()
+		}
+	}
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	if sourcePrefix != "" {
+		return sourcePrefix
+	}
+	return netip.PrefixFrom(addr, 24).Masked().String()
+}
+
+func (r ManualIPRecord) manualBucket() string {
+	if r.LocalPrefix != "" {
+		return r.LocalPrefix
+	}
+	return r.SourcePrefix
 }
 
 func normalizeManualIPRecord(r ManualIPRecord) (ManualIPRecord, bool) {
@@ -173,6 +198,7 @@ func normalizeManualIPRecord(r ManualIPRecord) (ManualIPRecord, bool) {
 			r.SourcePrefix = p.Masked().String()
 		}
 	}
+	r.LocalPrefix = deriveManualLocalPrefix(addr, r.SourcePrefix, r.LocalPrefix)
 	if len(r.ExistingColos) > 0 {
 		seen := make(map[string]bool, len(r.ExistingColos))
 		cleaned := make([]string, 0, len(r.ExistingColos))
@@ -232,11 +258,11 @@ func (s *manualIPStore) upsert(rec ManualIPRecord) (action string, refIP string)
 		s.dirty = true
 	}
 
-	if norm.SourcePrefix != "" {
+	if bucket := norm.manualBucket(); bucket != "" {
 		for i := range s.records {
 			cur := s.records[i]
 			if cur.Domain != norm.Domain || cur.UseTLS != norm.UseTLS || cur.IPType != norm.IPType ||
-				cur.SourcePrefix != norm.SourcePrefix || cur.Colo != norm.Colo {
+				cur.manualBucket() != bucket || cur.Colo != norm.Colo {
 				continue
 			}
 			if isBetterManualCandidate(norm, cur) {

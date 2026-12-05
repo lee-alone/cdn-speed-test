@@ -233,20 +233,28 @@ func (pc *prefixCache) observeScope(prefix netip.Prefix, sampleIP, colo, ipType 
 	latencyMs = roundLatencyMs(latencyMs)
 	hit := rec.Colos[colo]
 	isNewHit := hit.Hits == 0
-	if hit.Hits < 1000 {
-		hit.Hits++
-	}
-	hit.LastSeen = now
 	if partial {
 		if isNewHit {
 			hit.Partial = true
+			hit.Hits = 1
+		} else if !hit.Partial && hit.Hits < 1000 {
+			// Keep existing non-partial census record intact; do not inflate hits from manual/partial probes.
+		} else {
+			// Cap partial-only hits at 1 so imported/manual batches cannot outweigh local census colos.
+			hit.Hits = 1
 		}
-	} else if hit.Partial && sampleIP != "" && hit.SampleIP != "" && sampleIP != hit.SampleIP {
-		// Confirmed by a distinct IP in the same prefix; no longer single-IP only.
-		hit.Partial = false
-	} else if isNewHit {
-		hit.Partial = false
+	} else {
+		if hit.Hits < 1000 {
+			hit.Hits++
+		}
+		if hit.Partial && sampleIP != "" && hit.SampleIP != "" && sampleIP != hit.SampleIP {
+			// Confirmed by a distinct IP in the same prefix; no longer single-IP only.
+			hit.Partial = false
+		} else if isNewHit {
+			hit.Partial = false
+		}
 	}
+	hit.LastSeen = now
 	if sampleIP != "" && (hit.SampleIP == "" || (latencyMs > 0 && (hit.MinLatencyMs <= 0 || latencyMs <= hit.MinLatencyMs))) {
 		hit.SampleIP = sampleIP
 	}
@@ -413,11 +421,11 @@ func (pc *prefixCache) matchedEntriesLocked(matches func(string) bool) (matched 
 	}
 
 	sort.SliceStable(matched, func(i, j int) bool {
-		if matched[i].ratio != matched[j].ratio {
-			return matched[i].ratio > matched[j].ratio
-		}
 		if matched[i].partialOnly != matched[j].partialOnly {
 			return !matched[i].partialOnly
+		}
+		if matched[i].ratio != matched[j].ratio {
+			return matched[i].ratio > matched[j].ratio
 		}
 		li, lj := matched[i].minLatency, matched[j].minLatency
 		if li <= 0 && lj > 0 {

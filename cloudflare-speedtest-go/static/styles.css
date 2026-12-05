@@ -68,6 +68,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); backgro
 .census-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .census-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: #f7fafb; color: var(--ink); font-size: 11px; }
 .census-badge strong { color: var(--accent); }
+.census-badge-btn { min-height: auto; font-weight: 500; transition: border-color .15s ease, background .15s ease, transform .15s ease; }
+.census-badge-btn:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); transform: translateY(-1px); }
 .datacenter-badge { margin-left: 4px; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-dark); font-size: 10px; font-weight: 700; }
 .selection-count { color: var(--muted); font-size: 12px; }
 .selection-count strong { color: var(--accent); }
@@ -187,6 +189,15 @@ button:hover:not(:disabled) { transform: translateY(-1px); }
 .icon-button { min-height: auto; padding: 0 4px; background: transparent; color: var(--muted); font-size: 26px; line-height: 1; }
 .modal-fields { display: grid; gap: 16px; margin: 24px 0; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.colo-export-modal-card { width: min(620px, 100%); }
+.colo-export-meta { margin: 8px 0 12px; }
+.colo-export-preview { max-height: 260px; overflow: auto; margin-bottom: 16px; border: 1px solid var(--line); border-radius: 10px; background: #f9fbfc; }
+.colo-export-table-wrap { width: 100%; overflow-x: auto; }
+.colo-export-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.colo-export-table th, .colo-export-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.colo-export-table th { position: sticky; top: 0; background: #f3f7f8; color: var(--muted); font-size: 11px; font-weight: 600; }
+.colo-export-table .numeric { text-align: right; font-variant-numeric: tabular-nums; }
+.colo-export-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .copy-toast { position: fixed; right: 22px; bottom: 22px; z-index: 2000; padding: 10px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 12px; opacity: 0; pointer-events: none; transform: translateY(8px); transition: opacity .2s ease, transform .2s ease; }
 .copy-toast.show { opacity: 1; transform: translateY(0); }
 

@@ -32,6 +32,7 @@ type manualIPVerifyResult struct {
 	NewPrefix     bool     `json:"new_prefix,omitempty"`
 	PartialScope  bool     `json:"partial_scope"`
 	SourcePrefix  string   `json:"source_prefix,omitempty"`
+	LocalPrefix   string   `json:"local_prefix,omitempty"`
 	ExistingColos []string `json:"existing_colos,omitempty"`
 	Message       string   `json:"message"`
 }
@@ -367,6 +368,7 @@ func (s *Server) verifyManualIPs(w http.ResponseWriter, r *http.Request) {
 		if inSource {
 			res.SourcePrefix = sourcePrefix.Masked().String()
 		}
+		res.LocalPrefix = deriveManualLocalPrefix(target.addr, res.SourcePrefix, "")
 
 		// Case 1: Matches existing non-partial prefix record in local cache.
 		if inSource && prefixHasColo && !partialOnly {
@@ -419,6 +421,7 @@ func (s *Server) verifyManualIPs(w http.ResponseWriter, r *http.Request) {
 			UseTLS:        useTLS,
 			IPType:        target.ipType,
 			SourcePrefix:  res.SourcePrefix,
+			LocalPrefix:   res.LocalPrefix,
 			InSource:      inSource,
 			PartialScope:  true,
 			ExistingColos: existingColos,
@@ -427,12 +430,17 @@ func (s *Server) verifyManualIPs(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:     now,
 		})
 
+		bucketLabel := res.SourcePrefix
+		if res.LocalPrefix != "" && res.LocalPrefix != res.SourcePrefix {
+			bucketLabel = res.LocalPrefix
+		}
+
 		res.PartialScope = true
 		if upsertAction == "unchanged" {
 			res.Action = "unchanged"
 			summary["unchanged"]++
 			if refIP != "" && refIP != ipStr {
-				res.Message = fmt.Sprintf("本机实测为 %s，同网段 %s 已有更优参考 IP %s，已精简未重复保存", friendly, res.SourcePrefix, refIP)
+				res.Message = fmt.Sprintf("本机实测为 %s，同网段 %s 已有更优参考 IP %s，已精简未重复保存", friendly, bucketLabel, refIP)
 			} else {
 				res.Message = fmt.Sprintf("本机实测为 %s，与本地已有参考记录一致，未改动", friendly)
 			}
@@ -454,7 +462,7 @@ func (s *Server) verifyManualIPs(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if upsertAction == "updated" && refIP != "" && refIP != ipStr {
-			res.Message = fmt.Sprintf("发现同网段 %s 更低延迟的 %s 参考 IP（已精简替换原记录 %s）", res.SourcePrefix, friendly, refIP)
+			res.Message = fmt.Sprintf("发现同网段 %s 更低延迟的 %s 参考 IP（已精简替换原记录 %s）", bucketLabel, friendly, refIP)
 		} else if inSource {
 			if len(existingColos) > 0 && !prefixHasColo {
 				res.Message = fmt.Sprintf("发现新机房 %s（网段 %s 原有本机记录为 %s）；已收录为单 IP/部分参考", friendly, res.SourcePrefix, strings.Join(existingColos, "/"))
@@ -492,15 +500,22 @@ func openIPHistoryForVerify(dataDir, domain string, useTLS bool) *ipHistory {
 }
 
 func collectManualTokens(addresses string, ips []string) []string {
-	replacer := strings.NewReplacer(",", " ", "，", " ", ";", " ", "；", " ", "\r", " ", "\n", " ", "\t", " ")
-	parts := strings.Fields(replacer.Replace(addresses))
-	all := make([]string, 0, len(parts)+len(ips))
-	for _, p := range parts {
-		if trimmed := strings.TrimSpace(p); trimmed != "" {
-			all = append(all, trimmed)
+	replacer := strings.NewReplacer(",", " ", "，", " ", ";", " ", "；", " ", "\r", " ", "\t", " ")
+	var all []string
+	for _, line := range strings.Split(addresses, "\n") {
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = line[:idx]
+		}
+		for _, p := range strings.Fields(replacer.Replace(line)) {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				all = append(all, trimmed)
+			}
 		}
 	}
 	for _, p := range ips {
+		if idx := strings.IndexByte(p, '#'); idx >= 0 {
+			p = p[:idx]
+		}
 		if trimmed := strings.TrimSpace(p); trimmed != "" {
 			all = append(all, trimmed)
 		}

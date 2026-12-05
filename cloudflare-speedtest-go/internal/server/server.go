@@ -119,6 +119,7 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("GET /api/datacenters", s.getDataCenters)
 	s.mux.HandleFunc("POST /api/datacenters/filter", s.setDataCenterFilter)
 	s.mux.HandleFunc("GET /api/census", s.getPrefixCensus)
+	s.mux.HandleFunc("GET /api/census/export", s.exportPrefixCensusByColo)
 	s.mux.HandleFunc("POST /api/census/start", s.startPrefixCensus)
 	s.mux.HandleFunc("DELETE /api/census", s.clearPrefixCensus)
 	s.mux.HandleFunc("GET /api/manual-ips", s.getManualIPs)
@@ -148,6 +149,7 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("GET /styles.css", s.staticFileHandler)
 	s.mux.HandleFunc("GET /api.js", s.staticFileHandler)
 	s.mux.HandleFunc("GET /ui.js", s.staticFileHandler)
+	s.mux.HandleFunc("GET /colo_export.js", s.staticFileHandler)
 	s.mux.HandleFunc("GET /manual_verify.js", s.staticFileHandler)
 	s.mux.HandleFunc("GET /app.js", s.staticFileHandler)
 }

@@ -621,12 +621,13 @@ async function loadCensusSummary() {
             }
         }
         if (badgesEl) {
-            badgesEl.innerHTML = colos.slice(0, 12).map(item => {
+            badgesEl.innerHTML = colos.map(item => {
+                const safeCode = UI.escapeHTML(item.code);
                 const lat = item.min_latency_ms > 0 ? ` ${Math.round(item.min_latency_ms)}ms` : '';
                 const nested = item.nested_count > 0 ? ` (嵌套${item.nested_count})` : '';
                 const partial = item.partial_count > 0 ? ` (部分参考${item.partial_count})` : '';
                 const countText = item.count > 0 ? `${item.count}段` : `参考${item.manual_count}IP`;
-                return `<span class="census-badge"><strong>${UI.escapeHTML(item.code)}</strong> ${countText}${UI.escapeHTML(nested)}${UI.escapeHTML(partial)}${UI.escapeHTML(lat)}</span>`;
+                return `<button type="button" class="census-badge census-badge-btn" onclick="openColoExportModal('${safeCode}', this)" title="点击导出 ${safeCode} 已测试 IP 与网段"><strong>${safeCode}</strong> ${countText}${UI.escapeHTML(nested)}${UI.escapeHTML(partial)}${UI.escapeHTML(lat)}</button>`;
             }).join('');
         }
 

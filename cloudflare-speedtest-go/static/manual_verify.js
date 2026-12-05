@@ -34,14 +34,17 @@ function formatScopeNote(item) {
     const existing = Array.isArray(item.existing_colos) && item.existing_colos.length > 0
         ? item.existing_colos.join('/')
         : '';
+    const subPrefix = item.local_prefix && item.local_prefix !== item.source_prefix
+        ? `子段 ${item.local_prefix} · `
+        : '';
     if (item.in_source && item.source_prefix) {
         if (existing) {
-            return `单IP/部分参考 · 所属网段 ${item.source_prefix}（原记录: ${existing}）`;
+            return `${subPrefix}单IP/部分参考 · 所属网段 ${item.source_prefix}（原记录: ${existing}，未覆盖）`;
         }
-        return `单IP/部分参考 · 所属网段 ${item.source_prefix}`;
+        return `${subPrefix}单IP/部分参考 · 所属网段 ${item.source_prefix}`;
     }
     if (item.source_prefix) {
-        return `新发现扩展网段 ${item.source_prefix}（已加入下次扫描）`;
+        return `${subPrefix}新发现扩展网段 ${item.source_prefix}（已加入下次扫描）`;
     }
     return '网段外独立 IP（仅作单 IP 参考）';
 }
@@ -202,8 +205,74 @@ window.clearManualVerifyInput = function () {
     }
 };
 
+function extractManualTokens(rawText) {
+    const tokens = [];
+    String(rawText || '').split(/\r?\n/).forEach(line => {
+        const clean = line.replace(/#.*$/, '').replace(/[,，;；\t]+/g, ' ').trim();
+        if (!clean) return;
+        clean.split(/\s+/).forEach(tok => {
+            if (tok) tokens.push(tok);
+        });
+    });
+    return tokens;
+}
+
+function extractIPsFromImportedFile(fileName, content) {
+    const lower = (fileName || '').toLowerCase();
+    if (lower.endsWith('.json') || content.trim().startsWith('{') || content.trim().startsWith('[')) {
+        const parsed = JSON.parse(content);
+        if (Array.isArray(parsed)) {
+            return parsed
+                .map(item => (typeof item === 'string' ? item : (item?.ip || item?.IP || '')))
+                .filter(Boolean);
+        }
+        if (Array.isArray(parsed?.ips)) {
+            return parsed.ips.filter(Boolean);
+        }
+        if (Array.isArray(parsed?.records)) {
+            return parsed.records.map(r => r?.ip || r?.IP || '').filter(Boolean);
+        }
+    }
+    return extractManualTokens(content);
+}
+
+window.triggerManualImportFile = function () {
+    const fileInput = document.getElementById('manualImportFile');
+    if (fileInput) {
+        fileInput.value = '';
+        fileInput.click();
+    }
+};
+
+window.handleManualImportFileChange = async function (event) {
+    const file = event?.target?.files?.[0];
+    if (!file) return;
+    try {
+        const text = await file.text();
+        const ips = extractIPsFromImportedFile(file.name, text);
+        if (ips.length === 0) {
+            UI.showAlert('文件中未找到可验证的 IP 地址');
+            return;
+        }
+        const input = document.getElementById('manualIPInput');
+        if (input) {
+            input.value = ips.join('\n');
+            input.focus();
+        }
+        UI.showToast(`已从文件导入 ${ips.length} 个 IP，请点击“验证”由本机实测核定`);
+    } catch (error) {
+        UI.showAlert('解析导入文件失败: ' + error.message);
+    }
+};
+
 async function runManualVerify(addresses) {
     if (manualVerifying || isTesting) return;
+    const tokens = extractManualTokens(addresses);
+    if (tokens.length === 0) {
+        UI.showAlert('请输入至少一个有效 IP 地址');
+        return;
+    }
+
     const btn = document.getElementById('manualVerifyBtn');
     manualVerifying = true;
     if (btn) {
@@ -212,16 +281,37 @@ async function runManualVerify(addresses) {
     }
     try {
         const useTLS = Boolean(document.getElementById('useTLS')?.checked);
-        const data = await API.verifyManualIPs(addresses, useTLS);
-        renderManualVerifyResults(data);
+        const batchSize = 50;
+        const totalBatches = Math.ceil(tokens.length / batchSize);
+        const merged = {
+            results: [],
+            summary: { total: 0, added: 0, updated: 0, unchanged: 0, reverted: 0, failed: 0, invalid: 0 }
+        };
+
+        for (let b = 0; b < totalBatches; b++) {
+            if (btn && totalBatches > 1) {
+                btn.textContent = `验证中 (${b + 1}/${totalBatches})...`;
+            }
+            const chunk = tokens.slice(b * batchSize, (b + 1) * batchSize);
+            const data = await API.verifyManualIPs(chunk.join('\n'), useTLS);
+            if (Array.isArray(data.results)) {
+                merged.results.push(...data.results);
+            }
+            const ds = data.summary || {};
+            Object.keys(merged.summary).forEach(k => {
+                merged.summary[k] += (ds[k] || 0);
+            });
+            renderManualVerifyResults(merged);
+        }
+
         await Promise.all([
             window.loadManualRecords(),
             typeof loadCensusSummary === 'function' ? loadCensusSummary() : Promise.resolve()
         ]);
-        const s = data.summary || {};
-        if ((s.added || 0) > 0 || (s.updated || 0) > 0) {
-            UI.showToast(`已收录 ${(s.added || 0) + (s.updated || 0)} 条新机房参考记录`);
-        } else if ((s.unchanged || 0) > 0 && (s.failed || 0) === 0 && (s.invalid || 0) === 0) {
+        const s = merged.summary;
+        if (s.added > 0 || s.updated > 0) {
+            UI.showToast(`已收录 ${s.added + s.updated} 条新机房参考记录`);
+        } else if (s.unchanged > 0 && s.failed === 0 && s.invalid === 0) {
             UI.showToast('验证结果与本机记录一致，未改动');
         }
     } catch (error) {

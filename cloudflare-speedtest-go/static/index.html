@@ -165,10 +165,12 @@
                 <button type="button" id="manualRecordsToggle" class="btn-ghost compact" aria-expanded="false" aria-controls="manualRecordsPanel" onclick="toggleManualRecords()">参考记录 (<span id="manualRecordsCount">0</span>)</button>
             </div>
             <div class="manual-verify-form">
-                <textarea id="manualIPInput" rows="2" placeholder="输入 IPv4 或 IPv6 地址，例如：104.18.32.99 或 2606:4700:1::1234（多个地址可换行、空格或逗号分隔）" aria-label="已知机房 IP 地址输入"></textarea>
+                <textarea id="manualIPInput" rows="2" placeholder="输入 IPv4 或 IPv6 地址，例如：104.18.32.99 或 2606:4700:1::1234（支持直接粘贴或导入导出的 TXT / JSON 文件）" aria-label="已知机房 IP 地址输入"></textarea>
                 <div class="manual-verify-actions">
                     <button type="button" id="manualVerifyBtn" class="btn-primary" onclick="verifyManualIPs()">验证</button>
+                    <button type="button" id="manualImportBtn" class="btn-ghost compact" onclick="triggerManualImportFile()">导入文件</button>
                     <button type="button" id="manualClearInputBtn" class="btn-ghost compact" onclick="clearManualVerifyInput()">清空</button>
+                    <input type="file" id="manualImportFile" accept=".txt,.json,.csv" hidden onchange="handleManualImportFileChange(event)">
                 </div>
             </div>
             <div id="manualVerifyResults" class="manual-verify-results" style="display: none;"></div>
@@ -225,9 +227,30 @@
         </div>
     </div>
 
+    <div id="coloExportModal" class="modal-backdrop" style="display: none;">
+        <div class="modal-card colo-export-modal-card" role="dialog" aria-modal="true" aria-labelledby="coloExportTitle">
+            <div class="modal-header">
+                <div>
+                    <p class="section-kicker">机房分享与导出</p>
+                    <h2 id="coloExportTitle">导出机房测试结果</h2>
+                </div>
+                <button type="button" class="icon-button" onclick="hideColoExportModal()" aria-label="关闭">×</button>
+            </div>
+            <p id="coloExportMeta" class="quiet-note colo-export-meta"></p>
+            <div id="coloExportPreview" class="colo-export-preview"></div>
+            <div class="colo-export-actions">
+                <button type="button" id="coloExportCopyBtn" class="btn-primary" onclick="copyColoExportIPs()">复制 IP 列表</button>
+                <button type="button" id="coloExportTxtBtn" class="btn-ghost" onclick="downloadColoExport('txt')">导出 TXT（纯 IP）</button>
+                <button type="button" id="coloExportJsonBtn" class="btn-ghost" onclick="downloadColoExport('json')">导出 JSON（含网段明细）</button>
+                <button type="button" id="coloExportFillBtn" class="btn-ghost" onclick="fillManualVerifyFromColoExport()">填入验证框</button>
+            </div>
+        </div>
+    </div>
+
     <div id="copyToast" class="copy-toast" role="status" aria-live="polite"></div>
     <script src="api.js"></script>
     <script src="ui.js"></script>
+    <script src="colo_export.js"></script>
     <script src="manual_verify.js"></script>
     <script src="app.js"></script>
 </body>
