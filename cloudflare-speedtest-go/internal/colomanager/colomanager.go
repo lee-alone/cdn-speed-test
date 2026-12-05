@@ -300,14 +300,41 @@ func (dcm *DataCenterManager) SetSelectedDataCenters(codes []string) {
 	dcm.mu.Lock()
 	defer dcm.mu.Unlock()
 
-	dcm.selectedDCs = make([]string, len(codes))
-	copy(dcm.selectedDCs, codes)
+	dcm.selectedDCs = normalizeColoCodes(codes)
 
-	if len(codes) > 0 {
+	if len(dcm.selectedDCs) > 0 {
 		dcm.filterMode = "selected"
 	} else {
 		dcm.filterMode = "all"
 	}
+}
+
+// UpdateSelectedDataCenters updates selected data center codes without altering filterMode.
+func (dcm *DataCenterManager) UpdateSelectedDataCenters(codes []string) {
+	dcm.mu.Lock()
+	defer dcm.mu.Unlock()
+
+	dcm.selectedDCs = normalizeColoCodes(codes)
+	if len(dcm.selectedDCs) == 0 && dcm.filterMode == "selected" {
+		dcm.filterMode = "all"
+	}
+}
+
+func normalizeColoCodes(codes []string) []string {
+	if len(codes) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]bool, len(codes))
+	out := make([]string, 0, len(codes))
+	for _, raw := range codes {
+		code := strings.ToUpper(strings.TrimSpace(raw))
+		if code == "" || seen[code] {
+			continue
+		}
+		seen[code] = true
+		out = append(out, code)
+	}
+	return out
 }
 
 // GetSelectedDataCenters returns the list of selected data centers

@@ -2,7 +2,7 @@
 
 # Build the application
 build:
-	go build -o bin/cloudflare-speedtest ./cmd
+	go build -o bin/cloudflare-speedtest .
 
 # Run the application
 run: build
@@ -32,6 +32,6 @@ deps:
 
 # Build for multiple platforms
 build-all:
-	GOOS=windows GOARCH=amd64 go build -o bin/cloudflare-speedtest-windows-amd64.exe ./cmd
-	GOOS=darwin GOARCH=amd64 go build -o bin/cloudflare-speedtest-darwin-amd64 ./cmd
-	GOOS=linux GOARCH=amd64 go build -o bin/cloudflare-speedtest-linux-amd64 ./cmd
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w -H windowsgui" -o bin/cloudflare-speedtest-windows-amd64.exe .
+	GOOS=darwin GOARCH=amd64 go build -o bin/cloudflare-speedtest-darwin-amd64 .
+	GOOS=linux GOARCH=amd64 go build -o bin/cloudflare-speedtest-linux-amd64 .

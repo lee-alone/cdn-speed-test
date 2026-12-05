@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,6 +23,7 @@ type ResultManager struct {
 	ipSet      map[string]bool // Track unique IPs to prevent duplicates
 	stats      *models.TestStats
 	statsMu    sync.RWMutex
+	revision   atomic.Uint64
 }
 
 // ExportFormat represents different export formats
@@ -61,6 +63,7 @@ func (rm *ResultManager) AddResult(result *models.SpeedTestResult) error {
 
 	rm.appendResultLocked(result)
 	rm.recomputeStatsLocked()
+	rm.revision.Add(1)
 	return nil
 }
 
@@ -87,7 +90,11 @@ func (rm *ResultManager) UpsertResult(result *models.SpeedTestResult) {
 	}
 
 	rm.recomputeStatsLocked()
+	rm.revision.Add(1)
 }
+
+// Version changes only when result rows change, not on progress/stat updates.
+func (rm *ResultManager) Version() uint64 { return rm.revision.Load() }
 
 func (rm *ResultManager) appendResultLocked(result *models.SpeedTestResult) {
 	copyResult := *result
@@ -126,6 +133,16 @@ func (rm *ResultManager) GetResults() []*models.SpeedTestResult {
 // GetSortedResults returns results sorted by specified criteria
 func (rm *ResultManager) GetSortedResults(sortBy string, ascending bool) []*models.SpeedTestResult {
 	results := rm.GetResults()
+	return sortResults(results, sortBy, ascending)
+}
+
+// GetSortedQualifiedResults avoids rebuilding a manager and recomputing its
+// statistics for every qualified row.
+func (rm *ResultManager) GetSortedQualifiedResults(sortBy string, ascending bool) []*models.SpeedTestResult {
+	return sortResults(rm.GetQualifiedResults(), sortBy, ascending)
+}
+
+func sortResults(results []*models.SpeedTestResult, sortBy string, ascending bool) []*models.SpeedTestResult {
 
 	sort.SliceStable(results, func(i, j int) bool {
 		a, b := results[i], results[j]
@@ -325,6 +342,7 @@ func (rm *ResultManager) Clear() {
 		Phase: "idle",
 	}
 	rm.statsMu.Unlock()
+	rm.revision.Add(1)
 }
 
 // ExportToCSV exports results to CSV format

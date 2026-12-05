@@ -3,6 +3,7 @@ package resultmanager
 import (
 	"cloudflare-speedtest/pkg/models"
 	"fmt"
+	"reflect"
 	"testing"
 )
 
@@ -56,6 +57,58 @@ func TestUpsertAndSorting(t *testing.T) {
 	eligible := rm.GetPingCompletedIPs()
 	if len(eligible) != 2 || eligible[0] != "1.0.0.1" {
 		t.Fatalf("unexpected ping completed IPs: %v", eligible)
+	}
+}
+
+func TestResultVersionTracksRowsOnly(t *testing.T) {
+	rm := New(2)
+	check := func(want uint64) {
+		t.Helper()
+		if got := rm.Version(); got != want {
+			t.Fatalf("version = %d, want %d", got, want)
+		}
+	}
+	check(0)
+	if err := rm.AddResult(&models.SpeedTestResult{IP: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := rm.AddResult(&models.SpeedTestResult{IP: "a"}); err == nil {
+		t.Fatal("expected duplicate rejection")
+	}
+	rm.UpsertResult(nil)
+	check(1)
+	rm.UpsertResult(&models.SpeedTestResult{IP: "a", Status: "Ping完成"})
+	check(2)
+	rm.UpdateCurrentTest("b", "12")
+	rm.SetPhase("ping", "working", false, 1, 5)
+	rm.SetTotal(5)
+	check(2)
+	rm.AddResultAllowDuplicate(&models.SpeedTestResult{IP: "b"})
+	check(3)
+	rm.UpsertResult(&models.SpeedTestResult{IP: "c"}) // eviction also changes rows
+	check(4)
+	rm.Clear()
+	check(5)
+}
+
+func TestSortedQualifiedMatchesPreviousOrdering(t *testing.T) {
+	rm := New(10)
+	for i, status := range []string{"已完成", "Ping完成", "区域不符", "低速", "Ping完成"} {
+		rm.UpsertResult(&models.SpeedTestResult{IP: fmt.Sprint(i), Status: status, Rank: i + 1, AvgLatencyMs: float64(i%2 + 1), DataCenter: "HKG", Speed: fmt.Sprint(i), StabilityScore: float64(i)})
+	}
+	for _, field := range []string{"stability", "latency", "loss", "jitter", "speed", "datacenter", "ip"} {
+		for _, asc := range []bool{false, true} {
+			previous := New(10)
+			for _, row := range rm.GetQualifiedResults() {
+				previous.UpsertResult(row)
+			}
+			want := previous.GetSortedResults(field, asc)
+			got := rm.GetSortedQualifiedResults(field, asc)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("ordering changed: %s ascending=%v", field, asc)
+			}
+		}
 	}
 }
 
