@@ -27,6 +27,7 @@ type TestFlowBar struct {
 
 	startPingBtn  widget.Clickable
 	startSpeedBtn widget.Clickable
+	startAutoBtn  widget.Clickable
 	stopBtn       widget.Clickable
 }
 
@@ -143,6 +144,18 @@ func (b *TestFlowBar) Layout(
 			}
 		}()
 	}
+	if b.startAutoBtn.Clicked(gtx) && !snap.Testing && !b.profile.pending {
+		if onStartPing != nil {
+			onStartPing()
+		}
+		go func() {
+			if err := svc.StartAutoSpeedTest(); err != nil {
+				host.ShowToast(err.Error(), true)
+			} else {
+				host.ShowToast("循环优选测速已启动", false)
+			}
+		}()
+	}
 	if b.stopBtn.Clicked(gtx) && snap.Testing {
 		svc.StopTest()
 		host.ShowToast("正在停止测试...", false)
@@ -153,19 +166,19 @@ func (b *TestFlowBar) Layout(
 
 	return widgets.Card(gtx, th, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-			layout.Flexed(0.37, func(gtx layout.Context) layout.Dimensions {
+			layout.Flexed(0.32, func(gtx layout.Context) layout.Dimensions {
 				return b.layoutStepProtocol(gtx, th, ipTypeIdx, pingIdx, snap.Testing || b.profile.pending, missingFile)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return widgets.StepArrow(gtx, th)
 			}),
-			layout.Flexed(0.35, func(gtx layout.Context) layout.Dimensions {
+			layout.Flexed(0.28, func(gtx layout.Context) layout.Dimensions {
 				return b.layoutStepDatacenter(gtx, th, snap, dcModeIdx)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return widgets.StepArrow(gtx, th)
 			}),
-			layout.Flexed(0.28, func(gtx layout.Context) layout.Dimensions {
+			layout.Flexed(0.40, func(gtx layout.Context) layout.Dimensions {
 				if b.profile.pending {
 					gtx = gtx.Disabled()
 				}
@@ -310,11 +323,15 @@ func (b *TestFlowBar) layoutStepExecute(
 			}
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return widgets.ActionButton(gtx, th, &b.startPingBtn, "① Ping 优选", widgets.ButtonPrimary, false)
+					return widgets.ActionButton(gtx, th, &b.startPingBtn, "① Ping 优选", widgets.ButtonSoft, false)
 				}),
-				layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return widgets.ActionButton(gtx, th, &b.startSpeedBtn, speedLabel, widgets.ButtonSuccess, !canSpeed)
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return widgets.ActionButton(gtx, th, &b.startAutoBtn, "③ 循环优选", widgets.ButtonPrimary, false)
 				}),
 			)
 		}),

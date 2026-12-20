@@ -268,8 +268,8 @@ func (rm *ResultManager) GetPingCompletedIPs() []string {
 
 	candidates := make([]*models.SpeedTestResult, 0)
 	for _, r := range rm.results {
-		if r.Phase == "ping_done" || r.Status == "Ping完成" || r.Status == "已完成" || r.Status == "低速" {
-			if r.PingSuccess > 0 {
+		if r.Phase == "ping_done" || r.Status == "Ping完成" || r.Status == "已完成" {
+			if r.PingSuccess > 0 && r.Status != "低速" && r.Status != "测速失败" && r.Status != "无效" {
 				candidates = append(candidates, r)
 			}
 		}

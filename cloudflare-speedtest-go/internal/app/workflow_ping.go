@@ -2,11 +2,14 @@ package app
 
 import (
 	"cloudflare-speedtest/internal/tester"
+	"cloudflare-speedtest/internal/yamlconfig"
 	"cloudflare-speedtest/pkg/models"
 	"context"
 	"fmt"
+	"net/netip"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -23,17 +26,6 @@ func (s *Service) finishTestSession() {
 }
 
 func (s *Service) resolveTargetDomain() (string, string, error) {
-	if !s.urlManager.HasURLs() {
-		if err := s.urlManager.LoadURLs(); err != nil {
-			return "", "", fmt.Errorf("failed to load URLs: %w", err)
-		}
-		mc := s.memCache()
-		mc.mu.Lock()
-		mc.urlStamp = statFileStamp(filepath.Join(s.dataDir, "url.txt"))
-		mc.urlStampLoaded = true
-		mc.mu.Unlock()
-	}
-
 	if !s.coloManager.HasColos() {
 		if err := s.coloManager.LoadColos(); err != nil {
 			return "", "", fmt.Errorf("failed to load data centers: %w", err)
@@ -45,12 +37,31 @@ func (s *Service) resolveTargetDomain() (string, string, error) {
 		mc.mu.Unlock()
 	}
 
-	urls := s.urlManager.GetURLs()
-	if len(urls) == 0 {
-		return "", "", fmt.Errorf("no URLs available for testing")
+	cfg := s.GetConfig()
+	var rawURL string
+	if cfg.Download.SpeedTestURLMode == yamlconfig.SpeedTestURLModeUpstream {
+		if !s.urlManager.HasURLs() {
+			if err := s.urlManager.LoadURLs(); err != nil {
+				return "", "", fmt.Errorf("failed to load URLs: %w", err)
+			}
+			mc := s.memCache()
+			mc.mu.Lock()
+			mc.urlStamp = statFileStamp(filepath.Join(s.dataDir, "url.txt"))
+			mc.urlStampLoaded = true
+			mc.mu.Unlock()
+		}
+		urls := s.urlManager.GetURLs()
+		if len(urls) == 0 {
+			return "", "", fmt.Errorf("no URLs available for testing")
+		}
+		rawURL = urls[0]
+	} else {
+		rawURL = strings.TrimSpace(cfg.Download.PresetTestURL)
+		if rawURL == "" {
+			rawURL = yamlconfig.PresetSpeedTestURL
+		}
 	}
 
-	rawURL := urls[0]
 	rawURL, _ = strings.CutPrefix(rawURL, "http://")
 	rawURL, _ = strings.CutPrefix(rawURL, "https://")
 
@@ -62,6 +73,135 @@ func (s *Service) resolveTargetDomain() (string, string, error) {
 	}
 
 	return domain, filePath, nil
+}
+
+type coloTracker struct {
+	service      *Service
+	domain       string
+	ipType       string
+	useTLS       bool
+	selected     bool
+	tester       *tester.EnhancedSpeedTester
+	sequence     *tester.IPSequence
+	history      *ipHistory
+	prefixCache  *prefixCache
+	observations atomic.Int64
+	mu           sync.Mutex
+	observedDC   map[string]string
+}
+
+func (s *Service) newColoTracker(domain string, enhancedTester *tester.EnhancedSpeedTester, sequence *tester.IPSequence, selected bool) *coloTracker {
+	history, histErr := s.getCachedIPHistory(domain, s.config.Test.UseTLS)
+	if histErr != nil {
+		fmt.Printf("Unable to read colo IP history; existing file will be preserved: %v\n", histErr)
+	}
+	prefixCache, prefixErr := s.getCachedPrefixCache(domain, s.config.Test.IPType, s.config.Test.UseTLS)
+	if prefixErr != nil {
+		fmt.Printf("Unable to read prefix colo cache; existing file will be preserved: %v\n", prefixErr)
+	}
+	return &coloTracker{
+		service:     s,
+		domain:      domain,
+		ipType:      s.config.Test.IPType,
+		useTLS:      s.config.Test.UseTLS,
+		selected:    selected,
+		tester:      enhancedTester,
+		sequence:    sequence,
+		history:     history,
+		prefixCache: prefixCache,
+		observedDC:  make(map[string]string),
+	}
+}
+
+func (ct *coloTracker) checkDataCenter(requestCtx context.Context, ip string) (string, error) {
+	dc, latency, queryErr := ct.tester.TestDataCenterOnlyContext(requestCtx, ip, ct.useTLS, ct.service.config.Test.Timeout)
+	if queryErr == nil && dc != "" {
+		ct.mu.Lock()
+		ct.observedDC[ip] = dc
+		ct.mu.Unlock()
+		// In non-selected mode there is no pre-filter loop, keep existing behavior.
+		// In selected mode defer history.observe until the candidate passes long ping
+		// (or speed test in auto loop) so unstable IPs do not pollute history.
+		if !ct.selected {
+			if historyErr := ct.history.observe(ip, dc); historyErr != nil {
+				fmt.Printf("Unable to save colo IP history: %v\n", historyErr)
+			}
+		}
+		prefix := historyNeighborhood(ip, true)
+		if ct.sequence != nil {
+			if srcPrefix, ok := ct.sequence.PrefixForIP(ip); ok {
+				prefix = srcPrefix
+			}
+		}
+		ct.prefixCache.observe(prefix, ip, dc, latency)
+		if ct.observations.Add(1)%20 == 0 {
+			_ = ct.prefixCache.flush()
+		}
+	} else if !ct.selected && requestCtx.Err() == nil {
+		ct.history.failed(ip)
+	}
+	return dc, queryErr
+}
+
+func (ct *coloTracker) recordQualified(ip string) {
+	ct.mu.Lock()
+	dc := ct.observedDC[ip]
+	ct.mu.Unlock()
+	if dc == "" {
+		return
+	}
+	if historyErr := ct.history.observe(ip, dc); historyErr != nil {
+		fmt.Printf("Unable to save colo IP history: %v\n", historyErr)
+	}
+}
+
+func (ct *coloTracker) rawDC(ip string) string {
+	ct.mu.Lock()
+	defer ct.mu.Unlock()
+	return ct.observedDC[ip]
+}
+
+func (ct *coloTracker) flush() {
+	if historyErr := ct.history.flush(); historyErr != nil {
+		fmt.Printf("Unable to save colo IP history: %v\n", historyErr)
+	}
+	if flushErr := ct.prefixCache.flush(); flushErr != nil {
+		fmt.Printf("Unable to save prefix colo cache: %v\n", flushErr)
+	}
+	ct.service.setCachedIPHistory(ct.domain, ct.useTLS, ct.history)
+	ct.service.setCachedPrefixCache(ct.domain, ct.ipType, ct.useTLS, ct.prefixCache)
+}
+
+func (s *Service) configureStrictSequence(domain string, sequence *tester.IPSequence, prefixCache *prefixCache) (preferredCount int) {
+	preferred, deprioritized := prefixCache.partitionPrefixes(s.coloManager.FilterByDataCenter)
+	seen := make(map[netip.Prefix]bool, len(preferred))
+	for _, p := range preferred {
+		seen[p.Masked()] = true
+	}
+	if manualStore, manualErr := s.getCachedManualStore(); manualErr == nil {
+		for _, r := range manualStore.list(domain, s.config.Test.IPType, s.config.Test.UseTLS) {
+			if !s.coloManager.FilterByDataCenter(r.Colo) {
+				continue
+			}
+			var p netip.Prefix
+			if r.SourcePrefix != "" {
+				if parsed, err := netip.ParsePrefix(r.SourcePrefix); err == nil {
+					p = parsed.Masked()
+				}
+			}
+			if !p.IsValid() {
+				if addr, err := netip.ParseAddr(r.IP); err == nil {
+					p = tester.DefaultPrefixForAddr(addr)
+				}
+			}
+			if p.IsValid() && !seen[p] {
+				seen[p] = true
+				preferred = append(preferred, p)
+			}
+		}
+	}
+	sequence.OrderRangesStrict(preferred, deprioritized)
+	return len(preferred)
 }
 
 // runPingWorkflow executes the 3-step ping selection workflow.
@@ -108,46 +248,9 @@ func (s *Service) runPingWorkflow(ctx context.Context) {
 
 	enhancedTester := tester.NewEnhanced(s.config.Test.Timeout)
 	enhancedTester.SetConfig(domain, filePath, float64(s.config.Test.DownloadTime))
-	history, histErr := s.getCachedIPHistory(domain, s.config.Test.UseTLS)
-	if histErr != nil {
-		fmt.Printf("Unable to read colo IP history; existing file will be preserved: %v\n", histErr)
-	}
-	prefixCache, prefixErr := s.getCachedPrefixCache(domain, s.config.Test.IPType, s.config.Test.UseTLS)
-	if prefixErr != nil {
-		fmt.Printf("Unable to read prefix colo cache; existing file will be preserved: %v\n", prefixErr)
-	}
-	defer func() {
-		if historyErr := history.flush(); historyErr != nil {
-			fmt.Printf("Unable to save colo IP history: %v\n", historyErr)
-		}
-		if flushErr := prefixCache.flush(); flushErr != nil {
-			fmt.Printf("Unable to save prefix colo cache: %v\n", flushErr)
-		}
-		s.setCachedIPHistory(domain, s.config.Test.UseTLS, history)
-		s.setCachedPrefixCache(domain, s.config.Test.IPType, s.config.Test.UseTLS, prefixCache)
-	}()
-	var prefixObservations atomic.Int64
-	checkDataCenter := func(requestCtx context.Context, ip string) (string, error) {
-		dc, latency, queryErr := enhancedTester.TestDataCenterOnlyContext(requestCtx, ip, s.config.Test.UseTLS, s.config.Test.Timeout)
-		if queryErr == nil && dc != "" {
-			if historyErr := history.observe(ip, dc); historyErr != nil {
-				fmt.Printf("Unable to save colo IP history: %v\n", historyErr)
-			}
-			prefix := historyNeighborhood(ip, true)
-			if sequence != nil {
-				if srcPrefix, ok := sequence.PrefixForIP(ip); ok {
-					prefix = srcPrefix
-				}
-			}
-			prefixCache.observe(prefix, ip, dc, latency)
-			if prefixObservations.Add(1)%20 == 0 {
-				_ = prefixCache.flush()
-			}
-		} else if !selected && requestCtx.Err() == nil {
-			history.failed(ip)
-		}
-		return dc, queryErr
-	}
+	tracker := s.newColoTracker(domain, enhancedTester, sequence, selected)
+	defer tracker.flush()
+	checkDataCenter := tracker.checkDataCenter
 
 	workflow := tester.NewPingWorkflow()
 	wfCfg := tester.PingWorkflowConfig{
@@ -208,38 +311,30 @@ func (s *Service) runPingWorkflow(ctx context.Context) {
 
 	var winners []*models.SpeedTestResult
 	if selected {
-		preferred, deprioritized := prefixCache.partitionPrefixes(s.coloManager.FilterByDataCenter)
-		sequence.OrderRanges(preferred, deprioritized)
-
-		historical := history.candidates(s.config.Test.IPType, s.coloManager.FilterByDataCenter)
-		censusSamples := prefixCache.matchingSampleIPs(s.coloManager.FilterByDataCenter, 64)
-		combinedSeeds := mergeUniqueStrings(historical, censusSamples)
-		seedCount := sequence.SeedCandidates(combinedSeeds)
-		if manualStore, manualErr := s.getCachedManualStore(); manualErr == nil {
-			manualSamples := manualStore.matchingIPs(domain, s.config.Test.IPType, s.config.Test.UseTLS, s.coloManager.FilterByDataCenter)
-			seedCount += sequence.SeedManualCandidates(manualSamples)
-		}
+		preferredCount := s.configureStrictSequence(domain, sequence, tracker.prefixCache)
 		phaseChange := callbacks.OnPhaseChange
 		callbacks.OnPhaseChange = func(phase, message string, current, total int) {
-			if phase == "datacenter_search" && (seedCount > 0 || len(preferred) > 0) {
-				var hints []string
-				if len(preferred) > 0 {
-					hints = append(hints, fmt.Sprintf("匹配 %d 个粗检网段", len(preferred)))
+			if phase == "datacenter_search" {
+				if tier := sequence.ActiveTierLabel(); tier != "" {
+					if preferredCount > 0 {
+						message = fmt.Sprintf("[%s · 已知 %d 段] %s", tier, preferredCount, message)
+					} else {
+						message = fmt.Sprintf("[%s] %s", tier, message)
+					}
 				}
-				if seedCount > 0 {
-					hints = append(hints, fmt.Sprintf("载入 %d 个确认地址", seedCount))
-				}
-				message = fmt.Sprintf("已%s；%s", strings.Join(hints, "、"), message)
 			}
 			phaseChange(phase, message, current, total)
 		}
 		callbacks.OnCandidateFeedback = func(ip string, outcome tester.CandidateFeedback) {
 			sequence.ReportFeedback(ip, outcome)
 			if outcome == tester.CandidateUnavailable || outcome == tester.CandidateValidationFailed {
-				history.failed(ip)
+				tracker.history.failed(ip)
 			}
 		}
 		winners, err = workflow.RunSelected(ctx, wfCfg, sequence.NextBatch, callbacks)
+		for _, w := range winners {
+			tracker.recordQualified(w.IP)
+		}
 	} else {
 		winners = workflow.Run(ctx, ips, wfCfg, callbacks)
 	}
@@ -273,19 +368,4 @@ func (s *Service) runPingWorkflow(ctx context.Context) {
 		len(winners),
 		len(winners),
 	)
-}
-
-func mergeUniqueStrings(groups ...[]string) []string {
-	seen := make(map[string]bool)
-	var out []string
-	for _, group := range groups {
-		for _, item := range group {
-			if item == "" || seen[item] {
-				continue
-			}
-			seen[item] = true
-			out = append(out, item)
-		}
-	}
-	return out
 }

@@ -74,13 +74,20 @@ func (s *Service) runSelectedSpeedTest(ctx context.Context, targetIPs []string) 
 			}
 		}
 
-		speedResult, err := enhancedTester.TestSpeedOnly(ip, s.config.Test.UseTLS, s.config.Test.Timeout, float64(s.config.Test.DownloadTime))
+		speedResult, err := enhancedTester.TestSpeedOnlyContext(ctx, ip, s.config.Test.UseTLS, s.config.Test.Timeout, float64(s.config.Test.DownloadTime))
 		if err != nil {
+			if ctx.Err() != nil {
+				existing.Status = "测试已停止"
+				s.resultManager.UpsertResult(existing)
+				s.resultManager.SetPhase("stopped", "下载测速已停止", true, i, len(targetIPs))
+				return
+			}
 			fmt.Printf("Speed test failed for %s: %v\n", ip, err)
 			existing.Status = "测速失败"
 			existing.Speed = "timeout"
 			existing.PeakSpeed = 0
 			existing.Phase = "completed"
+			history.failed(ip)
 			s.resultManager.UpsertResult(existing)
 			s.metrics.RecordTestComplete(false)
 			s.notify()
@@ -91,6 +98,7 @@ func (s *Service) runSelectedSpeedTest(ctx context.Context, targetIPs []string) 
 		status := "已完成"
 		if expectedBandwidth > 0 && speedVal < expectedBandwidth {
 			status = "低速"
+			history.failed(ip)
 		}
 
 		existing.Status = status

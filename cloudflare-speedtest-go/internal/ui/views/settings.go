@@ -40,6 +40,10 @@ type SettingsView struct {
 	bandwidthEd       widget.Editor
 	expectedServersEd widget.Editor
 
+	urlModeIdx  int
+	urlModeBtns [2]widget.Clickable
+	presetURLEd widget.Editor
+
 	urlEditors map[string]*widget.Editor
 	urlKeys    []string
 
@@ -63,6 +67,7 @@ func NewSettingsView() *SettingsView {
 		&v.initialCountEd, &v.concurrentEd, &v.initialProbesEd,
 		&v.longCandidatesEd, &v.longCountEd, &v.timeoutEd,
 		&v.downloadTimeEd, &v.bandwidthEd, &v.expectedServersEd,
+		&v.presetURLEd,
 	} {
 		ed.SingleLine = true
 	}
@@ -127,6 +132,17 @@ func (v *SettingsView) LoadFromConfig(cfg yamlconfig.Config) {
 	} else {
 		v.themeIdx = 0
 	}
+
+	if cfg.Download.SpeedTestURLMode == yamlconfig.SpeedTestURLModeUpstream {
+		v.urlModeIdx = 1
+	} else {
+		v.urlModeIdx = 0
+	}
+	presetURL := strings.TrimSpace(cfg.Download.PresetTestURL)
+	if presetURL == "" {
+		presetURL = yamlconfig.PresetSpeedTestURL
+	}
+	v.presetURLEd.SetText(presetURL)
 
 	v.urlKeys = v.urlKeys[:0]
 	for k := range cfg.Download.URLs {
@@ -203,6 +219,13 @@ func (v *SettingsView) buildConfigFromInputs(base yamlconfig.Config) (yamlconfig
 		cfg.UI.Theme = "dark"
 	}
 
+	if v.urlModeIdx == 1 {
+		cfg.Download.SpeedTestURLMode = yamlconfig.SpeedTestURLModeUpstream
+	} else {
+		cfg.Download.SpeedTestURLMode = yamlconfig.SpeedTestURLModePreset
+	}
+	cfg.Download.PresetTestURL = strings.TrimSpace(v.presetURLEd.Text())
+
 	if cfg.Download.URLs == nil {
 		cfg.Download.URLs = make(map[string]string)
 	}
@@ -232,6 +255,12 @@ func (v *SettingsView) Layout(gtx layout.Context, th *theme.AppTheme, host Host)
 	for i := range v.ipTypeBtns {
 		if v.ipTypeBtns[i].Clicked(gtx) && !snap.Testing {
 			v.ipTypeIdx = i
+			gtx.Execute(op.InvalidateCmd{})
+		}
+	}
+	for i := range v.urlModeBtns {
+		if v.urlModeBtns[i].Clicked(gtx) && !snap.Testing {
+			v.urlModeIdx = i
 			gtx.Execute(op.InvalidateCmd{})
 		}
 	}
@@ -398,6 +427,26 @@ func (v *SettingsView) layoutSourcesCard(gtx layout.Context, th *theme.AppTheme,
 				)
 			}),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return fieldRow(gtx, th, "测速地址来源", func(gtx layout.Context) layout.Dimensions {
+					return widgets.SegmentedControl(gtx, th, v.urlModeIdx, []widgets.SegmentedOption{
+						{Label: "预制地址 (推荐)", Btn: &v.urlModeBtns[0]},
+						{Label: "上游 url.txt", Btn: &v.urlModeBtns[1]},
+					}, snap.Testing)
+				})
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if v.urlModeIdx == 1 {
+					return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						lbl := material.Label(th.Material, unit.Sp(11.5), "将从下方 url.txt 上游地址更新并使用下载的测速 URL。")
+						lbl.Color = th.Colors.TextMuted
+						return lbl.Layout(gtx)
+					})
+				}
+				return fieldRow(gtx, th, "预制测速地址", func(gtx layout.Context) layout.Dimensions {
+					return widgets.TextInput(gtx, th, &v.presetURLEd, yamlconfig.PresetSpeedTestURL, true)
+				})
+			}),
 		}
 
 		for _, key := range v.urlKeys {

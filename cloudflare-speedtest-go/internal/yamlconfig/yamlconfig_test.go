@@ -23,4 +23,22 @@ func TestDefaultConfigAndValidation(t *testing.T) {
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected validation error for invalid ping_method")
 	}
+
+	cfg = DefaultConfig()
+	if cfg.Download.SpeedTestURLMode != SpeedTestURLModePreset || cfg.Download.PresetTestURL != PresetSpeedTestURL {
+		t.Fatalf("unexpected speed test URL defaults: %+v", cfg.Download)
+	}
+	cfg.Download.SpeedTestURLMode = SpeedTestURLModeUpstream
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("upstream mode should validate, got: %v", err)
+	}
+	cfg.Download.SpeedTestURLMode = "invalid"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected validation error for invalid speed_test_url_mode")
+	}
+	cfg.Download.SpeedTestURLMode = SpeedTestURLModePreset
+	cfg.Download.PresetTestURL = ""
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected validation error for empty preset_test_url in preset mode")
+	}
 }

@@ -22,18 +22,33 @@ const (
 // IPSequence combines nonrepeating global traversal with bounded exploration
 // near successful addresses. Feedback may arrive concurrently with NextBatch.
 type IPSequence struct {
-	mu     sync.Mutex
-	ranges []*addressRange
-	next   int
-	turn   uint64
-	seen   map[netip.Addr]bool
-	seeds  []netip.Addr
+	mu           sync.Mutex
+	ranges       []*addressRange
+	next         int
+	turn         uint64
+	seen         map[netip.Addr]bool
+	seeds        []netip.Addr
+	strictTiered bool
+	activeTier   int
+	tierDraws    [3]int
+	tierBudgets  [3]int
+	tierCursor   [3]int
+	tiersWrapped bool
 }
+
+const (
+	rangeTierPreferred = iota
+	rangeTierUnclassified
+	rangeTierDeprioritized
+)
+
+const minStrictTierBudget = 24
 
 type addressRange struct {
 	prefix                                    netip.Prefix
 	base, offset, stride, remaining, capacity *big.Int
 	priority, credit                          int
+	tier                                      int
 	localTurn                                 bool
 	hotspots                                  []*addressHotspot
 }
@@ -133,6 +148,97 @@ func (s *IPSequence) OrderRanges(preferred, deprioritized []netip.Prefix) {
 	s.next = 0
 }
 
+// OrderRangesStrict shuffles each tier independently (preferred -> unclassified
+// -> deprioritized) and enforces fair round-robin within the active tier before
+// automatically advancing to the next tier when the pass budget completes or
+// the tier exhausts.
+func (s *IPSequence) OrderRangesStrict(preferred, deprioritized []netip.Prefix) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	prefSet := make(map[netip.Prefix]bool, len(preferred))
+	for _, p := range preferred {
+		prefSet[p.Masked()] = true
+	}
+	depSet := make(map[netip.Prefix]bool, len(deprioritized))
+	for _, p := range deprioritized {
+		p = p.Masked()
+		if !prefSet[p] {
+			depSet[p] = true
+		}
+	}
+
+	var tier1, tier2, tier3 []*addressRange
+	for _, r := range s.ranges {
+		r.priority = 0
+		r.credit = 0
+		r.hotspots = nil
+		if prefSet[r.prefix] {
+			r.tier = rangeTierPreferred
+			tier1 = append(tier1, r)
+		} else if depSet[r.prefix] {
+			r.tier = rangeTierDeprioritized
+			tier3 = append(tier3, r)
+		} else {
+			r.tier = rangeTierUnclassified
+			tier2 = append(tier2, r)
+		}
+	}
+
+	shuffleRanges(tier1)
+	shuffleRanges(tier2)
+	shuffleRanges(tier3)
+
+	ordered := make([]*addressRange, 0, len(s.ranges))
+	ordered = append(ordered, tier1...)
+	ordered = append(ordered, tier2...)
+	ordered = append(ordered, tier3...)
+
+	s.ranges = ordered
+	s.next = 0
+	s.strictTiered = true
+	s.activeTier = rangeTierPreferred
+	s.tierDraws = [3]int{}
+	s.tierCursor = [3]int{}
+	s.tiersWrapped = false
+	s.tierBudgets = [3]int{
+		strictTierBudget(len(tier1)),
+		strictTierBudget(len(tier2)),
+		strictTierBudget(len(tier3)),
+	}
+}
+
+func strictTierBudget(count int) int {
+	if count == 0 {
+		return 0
+	}
+	if count < minStrictTierBudget {
+		return minStrictTierBudget
+	}
+	return count
+}
+
+// ActiveTierLabel returns a human-readable label for the tier currently being
+// sampled when strict tiered traversal is active.
+func (s *IPSequence) ActiveTierLabel() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.strictTiered {
+		return ""
+	}
+	if s.tiersWrapped {
+		return "全网段继续轮询"
+	}
+	switch s.activeTier {
+	case rangeTierPreferred:
+		return "已知匹配段"
+	case rangeTierUnclassified:
+		return "未分类新段"
+	default:
+		return "其他网段"
+	}
+}
+
 func shuffleRanges(ranges []*addressRange) {
 	for i := len(ranges) - 1; i > 0; i-- {
 		n, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
@@ -216,6 +322,9 @@ func (s *IPSequence) NextBatch(ctx context.Context, size int) ([]string, error) 
 }
 
 func (s *IPSequence) chooseRange() *addressRange {
+	if s.strictTiered {
+		return s.chooseStrictTierRange()
+	}
 	maxPriority := 0
 	for _, r := range s.ranges {
 		if r.remaining.Sign() > 0 {
@@ -246,6 +355,46 @@ func (s *IPSequence) chooseRange() *addressRange {
 		r := s.ranges[s.next]
 		s.next = (s.next + 1) % len(s.ranges)
 		if r.remaining.Sign() > 0 {
+			return r
+		}
+	}
+	return nil
+}
+
+func (s *IPSequence) chooseStrictTierRange() *addressRange {
+	for !s.tiersWrapped && s.activeTier <= rangeTierDeprioritized {
+		tier := s.activeTier
+		if s.tierBudgets[tier] > 0 && s.tierDraws[tier] < s.tierBudgets[tier] {
+			if r := s.nextRangeInTier(tier); r != nil {
+				s.tierDraws[tier]++
+				return r
+			}
+		}
+		s.activeTier++
+	}
+	// All initial tier passes finished or exhausted; keep drawing round-robin
+	// across any remaining prefixes (e.g. huge IPv6 /48 ranges).
+	s.tiersWrapped = true
+	for i := 0; i < len(s.ranges); i++ {
+		r := s.ranges[s.next]
+		s.next = (s.next + 1) % len(s.ranges)
+		if r.remaining.Sign() > 0 {
+			return r
+		}
+	}
+	return nil
+}
+
+func (s *IPSequence) nextRangeInTier(tier int) *addressRange {
+	if len(s.ranges) == 0 {
+		return nil
+	}
+	start := s.tierCursor[tier] % len(s.ranges)
+	for offset := 0; offset < len(s.ranges); offset++ {
+		idx := (start + offset) % len(s.ranges)
+		r := s.ranges[idx]
+		if r.tier == tier && r.remaining.Sign() > 0 {
+			s.tierCursor[tier] = (idx + 1) % len(s.ranges)
 			return r
 		}
 	}
@@ -379,6 +528,11 @@ func (s *IPSequence) ReportFeedback(ip string, outcome CandidateFeedback) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.strictTiered {
+		// Strict tiered mode keeps every known/unclassified segment fairly
+		// sampled with random host bits instead of locking onto one hit.
+		return
+	}
 	for _, r := range s.ranges {
 		if !r.prefix.Contains(addr) || r.remaining.Sign() == 0 {
 			continue

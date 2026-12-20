@@ -39,9 +39,20 @@ type TestConfig struct {
 	LongPingCount      int     `yaml:"long_ping_count" json:"long_ping_count"`
 }
 
+const (
+	// SpeedTestURLModePreset uses the built-in/configured preset speed-test URL.
+	SpeedTestURLModePreset = "preset"
+	// SpeedTestURLModeUpstream downloads and reads url.txt from the upstream source.
+	SpeedTestURLModeUpstream = "upstream"
+	// PresetSpeedTestURL is the verified Cloudflare edge speed-test endpoint.
+	PresetSpeedTestURL = "speed.cloudflare.com/__down?bytes=100000000"
+)
+
 // DownloadConfig represents download-related settings
 type DownloadConfig struct {
-	URLs map[string]string `yaml:"urls" json:"urls"`
+	URLs             map[string]string `yaml:"urls" json:"urls"`
+	SpeedTestURLMode string            `yaml:"speed_test_url_mode,omitempty" json:"speed_test_url_mode,omitempty"`
+	PresetTestURL    string            `yaml:"preset_test_url,omitempty" json:"preset_test_url,omitempty"`
 }
 
 // UIConfig represents UI-related settings
@@ -86,6 +97,8 @@ func DefaultConfig() *Config {
 				"colo.txt":   "https://www.baipiao.eu.org/cloudflare/colo",
 				"url.txt":    "https://www.baipiao.eu.org/cloudflare/url",
 			},
+			SpeedTestURLMode: SpeedTestURLModePreset,
+			PresetTestURL:    PresetSpeedTestURL,
 		},
 		UI: UIConfig{
 			DataCenterFilter: "all",
@@ -195,6 +208,13 @@ func mergeWithDefaults(cfg *Config) {
 				cfg.Download.URLs[key] = value
 			}
 		}
+	}
+
+	if cfg.Download.SpeedTestURLMode == "" {
+		cfg.Download.SpeedTestURLMode = defaults.Download.SpeedTestURLMode
+	}
+	if cfg.Download.PresetTestURL == "" {
+		cfg.Download.PresetTestURL = defaults.Download.PresetTestURL
 	}
 
 	// Merge UI config
@@ -445,6 +465,22 @@ func (cfg *Config) Validate() error {
 			Field:   "download.urls",
 			Value:   len(cfg.Download.URLs),
 			Message: "at least one download URL must be configured",
+		})
+	}
+	if cfg.Download.SpeedTestURLMode != "" &&
+		cfg.Download.SpeedTestURLMode != SpeedTestURLModePreset &&
+		cfg.Download.SpeedTestURLMode != SpeedTestURLModeUpstream {
+		errors = append(errors, ValidationError{
+			Field:   "download.speed_test_url_mode",
+			Value:   cfg.Download.SpeedTestURLMode,
+			Message: "must be 'preset' or 'upstream'",
+		})
+	}
+	if cfg.Download.SpeedTestURLMode == SpeedTestURLModePreset && cfg.Download.PresetTestURL == "" {
+		errors = append(errors, ValidationError{
+			Field:   "download.preset_test_url",
+			Value:   cfg.Download.PresetTestURL,
+			Message: "preset speed test URL must not be empty",
 		})
 	}
 

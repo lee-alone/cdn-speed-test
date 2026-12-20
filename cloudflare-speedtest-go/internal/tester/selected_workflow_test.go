@@ -354,3 +354,39 @@ func TestSelectedFeedbackChangesNextDrawWithoutRoundPrefetch(t *testing.T) {
 		t.Fatalf("feedback did not change next draw while preserving exploration: %v", afterHit)
 	}
 }
+
+func TestSelectedRejectsPartialPacketLossInLongPing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wf := &PingWorkflow{pingTester: fakePingProbe(func(ctx context.Context, ip string, count int) PingStats {
+		if ip == "flaky" && count == 20 {
+			rtts := make([]float64, 19)
+			for i := range rtts {
+				rtts[i] = 10
+			}
+			return CalculatePingStats(ip, "tcp", rtts, 20)
+		}
+		return successfulPing(ip, count)
+	})}
+	cfg := selectedConfig()
+	cfg.ConcurrentWorkers = 1
+	cfg.ExpectedServers = 1
+	cfg.LongPingCandidates = 1
+	cfg.LongPingCount = 20
+
+	updates := make(map[string]string)
+	winners, err := wf.RunSelected(ctx, cfg, sliceSource([]string{"flaky", "solid"}), PingWorkflowCallbacks{
+		CheckDataCenter:  func(ip string) (string, error) { return "AMS", nil },
+		FilterDataCenter: func(dc string) bool { return dc == "AMS" },
+		OnResultUpdate:   func(res *models.SpeedTestResult) { updates[res.IP] = res.Status },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(winners) != 1 || winners[0].IP != "solid" {
+		t.Fatalf("expected only zero-loss node solid, got %+v", winners)
+	}
+	if updates["flaky"] != "无效" {
+		t.Fatalf("expected flaky (19/20) to be marked 无效, got %q", updates["flaky"])
+	}
+}

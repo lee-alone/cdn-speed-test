@@ -128,6 +128,7 @@ func TestPrefixCensusServiceGetAndClear(t *testing.T) {
 	cfg := yamlconfig.DefaultConfig()
 	cfg.Test.IPType = "ipv4"
 	cfg.Test.UseTLS = false
+	cfg.Download.SpeedTestURLMode = yamlconfig.SpeedTestURLModeUpstream
 	s := &Service{
 		config:      cfg,
 		dataDir:     dir,

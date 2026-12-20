@@ -272,7 +272,7 @@ func (pw *PingWorkflow) RunSelected(ctx context.Context, cfg PingWorkflowConfig,
 		traffic.Unlock()
 		for _, res := range results {
 			res.Phase = "long_ping"
-			if searchCtx.Err() == nil && res.PingSuccess > 0 && res.PingSent == longCount {
+			if searchCtx.Err() == nil && res.PingSuccess == longCount && res.PingSent == longCount {
 				res.Phase = "ping_done"
 				res.Status = "Ping完成"
 				winners = append(winners, res)

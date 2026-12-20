@@ -146,10 +146,10 @@ func (pw *PingWorkflow) Run(ctx context.Context, ips []string, cfg PingWorkflowC
 		}
 		res.Rank = i + 1
 		res.Phase = "ping_done"
-		if res.PingSuccess == 0 {
-			res.Status = "无效"
-		} else {
+		if res.PingSuccess == longCount && res.PingSent == longCount {
 			res.Status = "Ping完成"
+		} else {
+			res.Status = "无效"
 		}
 
 		// Resolve datacenter gently in serial if not yet populated

@@ -501,10 +501,19 @@ func (s *Service) GetFileStatuses() ([]FileStatusItem, []string) {
 	return statuses, missing
 }
 
-// UpdateData downloads and refreshes all configured IP, colo, and URL data files.
+// UpdateData downloads and refreshes configured IP, colo, and (when upstream
+// URL mode is selected) URL data files.
 func (s *Service) UpdateData() (*UpdateDataResult, error) {
 	cfg := s.GetConfig()
-	files := downloader.GetFilesFromConfig(cfg.GetAllDownloadURLs())
+	urls := cfg.GetAllDownloadURLs()
+	skippedPresetURL := false
+	if cfg.Download.SpeedTestURLMode != yamlconfig.SpeedTestURLModeUpstream {
+		if _, hasURLFile := urls["url.txt"]; hasURLFile {
+			delete(urls, "url.txt")
+			skippedPresetURL = true
+		}
+	}
+	files := downloader.GetFilesFromConfig(urls)
 	if len(files) == 0 {
 		return nil, fmt.Errorf("未配置任何数据文件下载地址")
 	}
@@ -546,6 +555,9 @@ func (s *Service) UpdateData() (*UpdateDataResult, error) {
 		message = fmt.Sprintf("部分更新完成：%d 个成功，%d 个下载失败（已保留原有文件）", len(updated), len(failed))
 	} else if len(failed) > 0 && len(updated) == 0 {
 		message = fmt.Sprintf("数据更新失败：%d 个文件下载失败（已保留原有文件）", len(failed))
+	}
+	if skippedPresetURL {
+		message += "（测速地址使用预制，已跳过 url.txt）"
 	}
 
 	s.notify()

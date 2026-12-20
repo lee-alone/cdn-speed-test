@@ -33,6 +33,7 @@ func newManualTestService(t *testing.T, probe func(context.Context, string, bool
 	cfg := yamlconfig.DefaultConfig()
 	cfg.Test.IPType = "ipv4"
 	cfg.Test.UseTLS = false
+	cfg.Download.SpeedTestURLMode = yamlconfig.SpeedTestURLModeUpstream
 
 	s := &Service{
 		config:        cfg,

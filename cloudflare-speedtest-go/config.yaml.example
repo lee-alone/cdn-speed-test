@@ -57,6 +57,11 @@ test:
 
 # Download settings
 download:
+  # Speed test URL source: "preset" (default, uses preset_test_url and skips overwriting url.txt)
+  # or "upstream" (downloads and uses url.txt from urls.url.txt).
+  speed_test_url_mode: preset
+  # Built-in verified Cloudflare edge speed test URL (used when speed_test_url_mode is "preset").
+  preset_test_url: speed.cloudflare.com/__down?bytes=100000000
   # URLs for downloading data files
   urls:
     ips-v4.txt: https://www.baipiao.eu.org/cloudflare/ips-v4

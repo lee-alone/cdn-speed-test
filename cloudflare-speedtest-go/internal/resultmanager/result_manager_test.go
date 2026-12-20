@@ -58,6 +58,26 @@ func TestUpsertAndSorting(t *testing.T) {
 	if len(eligible) != 2 || eligible[0] != "1.0.0.1" {
 		t.Fatalf("unexpected ping completed IPs: %v", eligible)
 	}
+
+	// Slow or failed speed-test results should be excluded from default re-test candidates.
+	rm.UpsertResult(&models.SpeedTestResult{
+		IP:          "1.0.0.2",
+		Status:      "低速",
+		Phase:       "completed",
+		PingSuccess: 20,
+		PingSent:    20,
+	})
+	rm.UpsertResult(&models.SpeedTestResult{
+		IP:          "1.0.0.3",
+		Status:      "测速失败",
+		Phase:       "ping_done",
+		PingSuccess: 20,
+		PingSent:    20,
+	})
+	eligible = rm.GetPingCompletedIPs()
+	if len(eligible) != 2 {
+		t.Fatalf("expected slow/failed IPs to be excluded, got %v", eligible)
+	}
 }
 
 func TestResultVersionTracksRowsOnly(t *testing.T) {

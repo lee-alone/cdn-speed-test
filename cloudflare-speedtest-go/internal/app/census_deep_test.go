@@ -95,6 +95,7 @@ func TestPrefixCacheRetainsMultipleLowLatencySamplesInExportAndSeeds(t *testing.
 
 	cfg := yamlconfig.DefaultConfig()
 	cfg.Test.IPType = "ipv4"
+	cfg.Download.SpeedTestURLMode = yamlconfig.SpeedTestURLModeUpstream
 	svc := New(cfg, dir, filepath.Join(dir, "config.yaml"))
 
 	cache, err := openPrefixCache(dir, "speed.example.com", "ipv4", false)

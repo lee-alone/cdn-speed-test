@@ -59,6 +59,7 @@ func newLoaderHost(t *testing.T) *loaderHost {
 	cfg := yamlconfig.DefaultConfig()
 	cfg.Test.IPType = "ipv4"
 	cfg.Test.UseTLS = false
+	cfg.Download.SpeedTestURLMode = yamlconfig.SpeedTestURLModeUpstream
 	svc := app.New(cfg, dir, filepath.Join(dir, "config.yaml"))
 	// Warm the service caches so the test controls all subsequent version changes.
 	if _, _, _, err := svc.GetDataCenters(); err != nil {

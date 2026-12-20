@@ -307,3 +307,103 @@ func TestIPSequenceSeedManualCandidatesAllowsOutsideSourceMatchingFamily(t *test
 		t.Fatalf("unexpected seeded order: %v", batch)
 	}
 }
+
+func TestIPSequenceOrderRangesStrictExhaustsPreferredBeforeUnclassified(t *testing.T) {
+	// Use small /29 IPv4 blocks (6 usable hosts each) so exhaustion is exact and fast.
+	pref1 := netip.MustParsePrefix("192.0.2.0/29")
+	pref2 := netip.MustParsePrefix("192.0.2.8/29")
+	uncl1 := netip.MustParsePrefix("198.51.100.0/29")
+	dep1 := netip.MustParsePrefix("203.0.113.0/29")
+
+	seq := testSequence(t, "ipv4", "192.0.2.0/29\n192.0.2.8/29\n198.51.100.0/29\n203.0.113.0/29\n")
+	seq.OrderRangesStrict([]netip.Prefix{pref1, pref2}, []netip.Prefix{dep1})
+
+	if got := seq.ActiveTierLabel(); got != "已知匹配段" {
+		t.Fatalf("expected preferred tier label, got %q", got)
+	}
+
+	// Draw 12 IPs: both preferred /29 blocks have 6 usable hosts each.
+	first, err := seq.NextBatch(context.Background(), 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 12 {
+		t.Fatalf("expected 12 IPs, got %d", len(first))
+	}
+	// Even with CandidateMatch feedback, strict mode must stay balanced across
+	// both preferred prefixes and never advance early to unclassified.
+	seq.ReportFeedback(first[0], CandidateMatch)
+	c1, c2 := 0, 0
+	for _, ip := range first {
+		addr := netip.MustParseAddr(ip)
+		switch {
+		case pref1.Contains(addr):
+			c1++
+		case pref2.Contains(addr):
+			c2++
+		default:
+			t.Fatalf("expected only preferred prefixes first, got %s", ip)
+		}
+	}
+	if c1 != 6 || c2 != 6 {
+		t.Fatalf("expected balanced round-robin across preferred prefixes (6/6), got %d/%d", c1, c2)
+	}
+
+	// Next 6 IPs must come from the unclassified prefix.
+	second, err := seq.NextBatch(context.Background(), 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := seq.ActiveTierLabel(); got != "未分类新段" {
+		t.Fatalf("expected unclassified tier label after preferred exhausted, got %q", got)
+	}
+	for _, ip := range second {
+		if !uncl1.Contains(netip.MustParseAddr(ip)) {
+			t.Fatalf("expected unclassified prefix after preferred exhausted, got %s", ip)
+		}
+	}
+
+	// Final 6 IPs must come from the deprioritized prefix.
+	third, err := seq.NextBatch(context.Background(), 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := seq.ActiveTierLabel(); got != "其他网段" {
+		t.Fatalf("expected deprioritized tier label, got %q", got)
+	}
+	for _, ip := range third {
+		if !dep1.Contains(netip.MustParseAddr(ip)) {
+			t.Fatalf("expected deprioritized prefix last, got %s", ip)
+		}
+	}
+}
+
+func TestIPSequenceOrderRangesStrictExpandsHugeIPv6AfterPassBudget(t *testing.T) {
+	pref := netip.MustParsePrefix("2001:db8:1::/48")
+	uncl := netip.MustParsePrefix("2001:db8:2::/48")
+	dep := netip.MustParsePrefix("2001:db8:3::/48")
+
+	seq := testSequence(t, "ipv6", "2001:db8:1::/48\n2001:db8:2::/48\n2001:db8:3::/48\n")
+	seq.OrderRangesStrict([]netip.Prefix{pref}, []netip.Prefix{dep})
+
+	// Budget for 1 preferred prefix is minStrictTierBudget (24).
+	first, err := seq.NextBatch(context.Background(), minStrictTierBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ip := range first {
+		if !pref.Contains(netip.MustParseAddr(ip)) {
+			t.Fatalf("expected preferred IPv6 prefix during initial budget, got %s", ip)
+		}
+	}
+
+	// Next draw must expand automatically to the unclassified prefix instead of
+	// staying trapped forever inside a /48.
+	next, err := seq.NextBatch(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next) != 1 || !uncl.Contains(netip.MustParseAddr(next[0])) {
+		t.Fatalf("expected expansion to unclassified IPv6 prefix, got %v", next)
+	}
+}
